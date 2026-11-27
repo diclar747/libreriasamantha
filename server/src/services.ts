@@ -77,10 +77,17 @@ async function emitirElectronica(db: Db, inv: any, cfg: any): Promise<EmitResult
   // Receptor. Sin RUC → consumidor final (RUC "XX", no contribuyente).
   let RUC = 'XX', RAZON_SOCIAL = inv.customer_name || 'Sin Nombre', PERSONA: 'FISICA' | 'JURIDICA' = 'FISICA', CONTRIBUYENTE: 'SI' | 'NO' = 'NO'
   // Correo del receptor: OñeTema le envía la factura (KUDE) por correo. Sale del cliente, o del pedido online si no hay cliente.
-  const { rows: cu } = customerId ? await db.query('SELECT doc_type, taxpayer, persona, email FROM customers WHERE id = $1', [customerId]) : { rows: [] as any[] }
+  const { rows: cu } = customerId ? await db.query('SELECT doc_type, taxpayer, persona, email, address, phone FROM customers WHERE id = $1', [customerId]) : { rows: [] as any[] }
   const c = cu[0]
   let email: string | null = c?.email || null
-  if (!email && inv.sale_id) { const { rows: o } = await db.query('SELECT email FROM orders WHERE sale_id = $1 LIMIT 1', [inv.sale_id]); email = o[0]?.email || null }
+  // Dirección y teléfono del RECEPTOR: los del cliente, o los del pedido online. Si no hay, no se manda nada
+  // (jamás la dirección de la librería: esa es del emisor y OñeTema ya la toma del tenant).
+  let address: string | null = c?.address?.trim() || null
+  let phone: string | null = c?.phone?.trim() || null
+  if ((!email || !address || !phone) && inv.sale_id) {
+    const { rows: o } = await db.query('SELECT email, address, phone FROM orders WHERE sale_id = $1 LIMIT 1', [inv.sale_id])
+    email ||= o[0]?.email || null; address ||= o[0]?.address?.trim() || null; phone ||= o[0]?.phone?.trim() || null
+  }
   if (inv.customer_ruc) {
     RUC = String(inv.customer_ruc)
     CONTRIBUYENTE = c?.taxpayer || c?.doc_type === 'ruc' ? 'SI' : 'NO'
@@ -98,6 +105,8 @@ async function emitirElectronica(db: Db, inv: any, cfg: any): Promise<EmitResult
     CONDICION: Number(sale.credit_amount) > 0 ? 'CREDITO' : 'CONTADO',
     ...(Number(sale.credit_amount) > 0 ? { PLAZO: '30 dias' } : {}),
     ...(email ? { EMAIL: email } : {}),
+    ...(address && RUC !== 'XX' ? { DIRECCION: address.slice(0, 255) } : {}),
+    ...(phone && RUC !== 'XX' && phone.replace(/\D/g, '').length >= 6 ? { TELEFONO: phone } : {}),
     ITEMS,
   }
   if (inv.kind === 'credit_note' || inv.kind === 'debit_note') {

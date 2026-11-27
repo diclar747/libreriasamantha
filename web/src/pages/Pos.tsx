@@ -22,11 +22,14 @@ export default function Pos() {
   const [results, setResults] = useState<any[]>([])
   const [cart, setCart] = useState<Line[]>([])
   const [pays, setPays] = useState<Record<string, string>>({})
+  // Efectivo viene elegido por defecto y sigue al total mientras el cajero no toque los medios de pago.
+  const [autoCash, setAutoCash] = useState(true)
   const [customers, setCustomers] = useState<any[]>([])
   const [customerId, setCustomerId] = useState('')
   const [docLookup, setDocLookup] = useState('')
   const [docResult, setDocResult] = useState<any>(null) // {source:'set'|'none'|'addemail', ...}
   const [docName, setDocName] = useState('')
+  const [docAddress, setDocAddress] = useState('')
   const [docEmail, setDocEmail] = useState('')
   const [docBusy, setDocBusy] = useState(false)
   const [onCredit, setOnCredit] = useState(false)
@@ -87,6 +90,7 @@ export default function Pos() {
   const creditExceedsLimit = onCredit && creditAmount > availableCredit && !!selectedCustomer
   // Se escribió un RUC/CI pero no se aplicó a la venta (no se tocó Buscar o «Usar para la factura»): la factura saldría sin nombre.
   const pendingDoc = docLookup.replace(/\D/g, '').length >= 5 && docResult?.source !== 'addemail'
+  useEffect(() => { if (autoCash) setPays(cart.length && due > 0 ? { cash: String(due) } : {}) }, [autoCash, due, cart.length])
   const canCharge = cart.length > 0 && !busy && !invalidOverpayment && (diff >= 0 || onCredit) && !needsCustomer && !creditExceedsLimit
 
   function add(p: any) {
@@ -107,6 +111,7 @@ export default function Pos() {
     }))
   }
   function togglePayment(method: string) {
+    setAutoCash(false)
     setPays((current) => {
       if (method in current) { const next = { ...current }; delete next[method]; return next }
       return { ...current, [method]: String(Math.max(0, due - tendered)) }
@@ -114,6 +119,7 @@ export default function Pos() {
   }
   function setPaymentAmount(method: string, raw: string) {
     const amount = raw === '' ? '' : String(Math.max(0, Math.trunc(Number(raw) || 0)))
+    setAutoCash(false)
     // Con dos medios, el otro se completa solo con lo que falta (efectivo + tarjeta, por ejemplo).
     setPays((current) => {
       const keys = Object.keys(current)
@@ -155,7 +161,7 @@ export default function Pos() {
     const [svc] = await api('/products?q=IMP-SERV')
     setWo(w); setCart([{ id: svc.id, name: `${w.number} · ${w.description}`, price: Number(w.price), qty: 1, discount: 0, available: 1, service: true }])
   }
-  const reset = () => { setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setCustomerId(''); setOnCredit(false); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); saleKey.current = uid(); input.current?.focus() }
+  const reset = () => { setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setAutoCash(true); setCustomerId(''); setOnCredit(false); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); setDocAddress(''); saleKey.current = uid(); input.current?.focus() }
 
   async function charge() {
     if (!canCharge) return
@@ -192,7 +198,7 @@ export default function Pos() {
   }
   async function resume(h: any) {
     if (cart.length) { toast('Terminá o cancelá la venta actual antes de retomar otra', true); return }
-    setCart(h.cart); setActiveHeldId(h.id); setPays({}); setOnCredit(false)
+    setCart(h.cart); setActiveHeldId(h.id); setPays({}); setAutoCash(true); setOnCredit(false)
   }
   function removeLine(id: number) {
     if (wo && cart.some((line) => line.id === id)) { reset(); return }
@@ -200,7 +206,7 @@ export default function Pos() {
   }
   // Documento del cliente para facturar: busca primero local, si no está consulta a SET y permite crear/enriquecer.
   // Siempre se pide el correo: SET no lo trae y OñeTema envía la factura por correo.
-  const clearDoc = () => { setDocResult(null); setDocLookup(''); setDocName(''); setDocEmail('') }
+  const clearDoc = () => { setDocResult(null); setDocLookup(''); setDocName(''); setDocEmail(''); setDocAddress('') }
   const pickCustomer = (c: any) => { setCustomers((list) => (list.some((x) => x.id === c.id) ? [c, ...list.filter((x) => x.id !== c.id)] : [c, ...list])); setCustomerId(String(c.id)) }
   async function lookupDoc() {
     const doc = docLookup.trim()
@@ -210,29 +216,34 @@ export default function Pos() {
       const r = await api('/customers/lookup?doc=' + encodeURIComponent(doc))
       if (r.source === 'local') {
         pickCustomer(r.customer); toast('Cliente: ' + r.customer.name)
-        // Si el cliente guardado no tiene correo, se ofrece cargarlo para enviarle la factura.
-        if (!r.customer.email) { setDocResult({ source: 'addemail', customer: r.customer }); setDocEmail('') } else clearDoc()
-      } else if (r.source === 'set') { setDocResult(r); setDocName(r.taxpayer.razonSocial); setDocEmail('') }
-      else { setDocResult(r); setDocName(''); setDocEmail('') }
+        // Si al cliente guardado le falta el correo o la dirección, se ofrece completarlos (quedan guardados para la próxima).
+        if (!r.customer.email || !r.customer.address) { setDocResult({ source: 'addemail', customer: r.customer }); setDocEmail(''); setDocAddress('') } else clearDoc()
+      } else if (r.source === 'set') { setDocResult(r); setDocName(r.taxpayer.razonSocial); setDocEmail(''); setDocAddress('') }
+      else { setDocResult(r); setDocName(''); setDocEmail(''); setDocAddress('') }
     } catch (e: any) { toast(e.message, true) } finally { setDocBusy(false) }
   }
   async function createFromLookup() {
     try {
       const digits = docLookup.replace(/\D/g, '')
       const email = docEmail.trim() || null
+      const address = docAddress.trim() || null
       const body = docResult.source === 'set'
-        ? { name: docName.trim(), ruc: docResult.taxpayer.ruc, document: docResult.taxpayer.ruc, doc_type: 'ruc', taxpayer: true, persona: docName.includes(',') ? 'FISICA' : 'JURIDICA', email }
-        : { name: docName.trim(), ruc: digits, document: digits, doc_type: 'ci', taxpayer: false, persona: 'FISICA', email }
+        ? { name: docName.trim(), ruc: docResult.taxpayer.ruc, document: docResult.taxpayer.ruc, doc_type: 'ruc', taxpayer: true, persona: docName.includes(',') ? 'FISICA' : 'JURIDICA', email, address }
+        : { name: docName.trim(), ruc: digits, document: digits, doc_type: 'ci', taxpayer: false, persona: 'FISICA', email, address }
       if (body.name.length < 2) { toast('Escribí el nombre del cliente', true); return }
       const c = await api('/customers', { body })
       pickCustomer(c); clearDoc(); toast('Cliente agregado para la factura')
     } catch (e: any) { toast(e.message, true) }
   }
-  // Guarda el correo en un cliente ya existente (para que reciba la factura por correo).
-  async function saveEmailToCustomer(id: number) {
-    const email = docEmail.trim()
-    if (!/.+@.+\..+/.test(email)) { toast('Escribí un correo válido', true); return }
-    try { const c = await api('/customers/' + id, { method: 'PUT', body: { email } }); setCustomers((list) => list.map((x) => (x.id === id ? c : x))); clearDoc(); toast('Correo guardado') } catch (e: any) { toast(e.message, true) }
+  // Completa el correo y/o la dirección de un cliente ya existente; quedan guardados para las próximas facturas.
+  async function saveCustomerData(id: number) {
+    const email = docEmail.trim(), address = docAddress.trim()
+    if (email && !/.+@.+\..+/.test(email)) { toast('Escribí un correo válido', true); return }
+    if (!email && !address) { toast('Escribí el correo o la dirección', true); return }
+    const body: Record<string, string> = {}
+    if (email) body.email = email
+    if (address) body.address = address
+    try { const c = await api('/customers/' + id, { method: 'PUT', body }); setCustomers((list) => list.map((x) => (x.id === id ? c : x))); clearDoc(); toast('Datos del cliente guardados') } catch (e: any) { toast(e.message, true) }
   }
 
   const units = cart.reduce((s, l) => s + l.qty, 0)
@@ -293,7 +304,7 @@ export default function Pos() {
           <div className="pos-payment">
             <div className="pos-payment-heading"><div><span className="pos-kicker">COBRO</span><h3>Forma de pago</h3></div><span>Podés combinar medios</span></div>
             <label className="pos-customer">Cliente<select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Consumidor final</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.ruc ? ` · ${c.ruc}` : ''}</option>)}</select></label>
-            <div className={'pos-receptor' + (selectedCustomer?.ruc ? ' ok' : '')}>Factura a nombre de: <b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
+            <div className={'pos-receptor' + (selectedCustomer?.ruc ? ' ok' : '')}>Factura a nombre de: <b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b>{selectedCustomer && <small className="pos-receptor-addr">{selectedCustomer.address ? `Dirección: ${selectedCustomer.address}` : 'Sin dirección cargada'}</small>}</div>
             <div className="pos-doc">
               <div className="row" style={{ gap: 6 }}>
                 <input style={{ flex: 1 }} value={docLookup} onChange={(e) => { setDocLookup(e.target.value); setDocResult(null) }} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), lookupDoc())} placeholder="RUC o cédula para facturar" inputMode="numeric" aria-label="RUC o cédula" />
@@ -303,25 +314,28 @@ export default function Pos() {
               {docResult?.source === 'set' && <div className="okbox" style={{ padding: 8 }}>
                 <b>Encontrado en SET:</b> {docResult.taxpayer.ruc}
                 <input style={{ width: '100%', marginTop: 6 }} value={docName} onChange={(e) => setDocName(e.target.value)} aria-label="Razón social" />
+                <input style={{ width: '100%', marginTop: 6 }} value={docAddress} onChange={(e) => setDocAddress(e.target.value)} placeholder="Dirección del cliente (opcional)" aria-label="Dirección del cliente" autoComplete="off" />
                 <input type="email" style={{ width: '100%', marginTop: 6 }} value={docEmail} onChange={(e) => setDocEmail(e.target.value)} placeholder="Correo para enviar la factura (opcional)" aria-label="Correo del cliente" />
                 <div className="row" style={{ marginTop: 6 }}><button type="button" className="primary small" onClick={createFromLookup}>Usar para la factura</button><button type="button" className="small" onClick={clearDoc}>Cancelar</button></div>
               </div>}
               {docResult?.source === 'none' && <div className="warnbox" style={{ padding: 8 }}>
                 Ese documento no está en SET (cédula de no contribuyente). Escribí el nombre:
                 <input style={{ width: '100%', marginTop: 6 }} value={docName} onChange={(e) => setDocName(e.target.value)} placeholder="Nombre y apellido" aria-label="Nombre del cliente" />
+                <input style={{ width: '100%', marginTop: 6 }} value={docAddress} onChange={(e) => setDocAddress(e.target.value)} placeholder="Dirección del cliente (opcional)" aria-label="Dirección del cliente" autoComplete="off" />
                 <input type="email" style={{ width: '100%', marginTop: 6 }} value={docEmail} onChange={(e) => setDocEmail(e.target.value)} placeholder="Correo para enviar la factura (opcional)" aria-label="Correo del cliente" />
                 <div className="row" style={{ marginTop: 6 }}><button type="button" className="primary small" onClick={createFromLookup} disabled={docName.trim().length < 2}>Agregar y usar</button><button type="button" className="small" onClick={clearDoc}>Cancelar</button></div>
               </div>}
               {docResult?.source === 'addemail' && <div className="okbox" style={{ padding: 8 }}>
-                <b>{docResult.customer.name}</b> ya está seleccionado. Cargá un correo para enviarle la factura:
-                <input type="email" style={{ width: '100%', marginTop: 6 }} value={docEmail} onChange={(e) => setDocEmail(e.target.value)} placeholder="Correo del cliente" aria-label="Correo del cliente" />
-                <div className="row" style={{ marginTop: 6 }}><button type="button" className="primary small" onClick={() => saveEmailToCustomer(docResult.customer.id)}>Guardar correo</button><button type="button" className="small" onClick={clearDoc}>Ahora no</button></div>
+                <b>{docResult.customer.name}</b> ya está seleccionado. Completá sus datos para la factura (quedan guardados):
+                {!docResult.customer.address && <input style={{ width: '100%', marginTop: 6 }} value={docAddress} onChange={(e) => setDocAddress(e.target.value)} placeholder="Dirección del cliente" aria-label="Dirección del cliente" autoComplete="off" />}
+                {!docResult.customer.email && <input type="email" style={{ width: '100%', marginTop: 6 }} value={docEmail} onChange={(e) => setDocEmail(e.target.value)} placeholder="Correo del cliente" aria-label="Correo del cliente" />}
+                <div className="row" style={{ marginTop: 6 }}><button type="button" className="primary small" onClick={() => saveCustomerData(docResult.customer.id)}>Guardar datos</button><button type="button" className="small" onClick={clearDoc}>Ahora no</button></div>
               </div>}
             </div>
             <div className="pos-pay-label">Pago al contado</div>
             <div className="pos-methods">{METHODS.map(({ key, label, icon, detail }) => <button key={key} type="button" className={'pos-method' + (key in pays ? ' selected' : '')} aria-pressed={key in pays} onClick={() => togglePayment(key)} disabled={!cart.length}><Icon name={icon} size={21} /><span><b>{label}</b><small>{detail}</small></span></button>)}</div>
             {METHODS.filter(({ key }) => key in pays).map(({ key, label, icon }) => <label className="pos-pay-input" key={key}><span><Icon name={icon} size={17} /> {label}</span><div><small>Gs.</small><NumInput min={0} step={1} inputMode="numeric" aria-label={`Monto en ${label.toLowerCase()}`} value={pays[key]} onChange={(e) => setPaymentAmount(key, e.target.value)} /></div></label>)}
-            <button type="button" className={'pos-credit' + (onCredit ? ' selected' : '')} aria-pressed={onCredit} onClick={() => setOnCredit((current) => !current)} disabled={!cart.length}><Icon name="credit" size={22} /><span><b>Venta a crédito</b><small>Dejar el saldo pendiente al cliente</small></span><span className="pos-credit-check">{onCredit ? '✓' : ''}</span></button>
+            <button type="button" className={'pos-credit' + (onCredit ? ' selected' : '')} aria-pressed={onCredit} onClick={() => { if (!onCredit && autoCash) { setAutoCash(false); setPays({}) } setOnCredit((current) => !current) }} disabled={!cart.length}><Icon name="credit" size={22} /><span><b>Venta a crédito</b><small>Dejar el saldo pendiente al cliente</small></span><span className="pos-credit-check">{onCredit ? '✓' : ''}</span></button>
             {onCredit && <div className="pos-credit-info">{creditAmount > 0 ? <><span>Saldo a crédito</span><b>{gs(creditAmount)}</b></> : <span>El pago seleccionado cubre el total.</span>}{selectedCustomer && <small>Cupo disponible: {gs(availableCredit)}</small>}</div>}
             {needsCustomer && <p className="pos-payment-warning">Elegí un cliente para registrar el saldo a crédito.</p>}
             {creditExceedsLimit && <p className="pos-payment-warning">El saldo supera el cupo disponible del cliente.</p>}

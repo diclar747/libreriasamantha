@@ -223,6 +223,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .pos-last-close { margin-left: auto; padding: 2px 9px; border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
 .pos-receptor { margin: 8px 0 6px; padding: 7px 10px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: 12px; }
 .pos-receptor b { color: var(--text); }
+.pos-receptor-addr { display: block; margin-top: 2px; font-size: 11px; }
 .pos-receptor.ok { background: var(--brand-soft); }
 
 /* Confirmación de la venta: diseño propio, se ve bien en teléfono y escritorio sin tabla */

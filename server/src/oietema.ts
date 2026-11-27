@@ -36,6 +36,7 @@ export interface FacturaPayload {
   ITEMS: FacturaItem[]
   TIPO_DOCUMENTO?: 'NOTA_DE_CREDITO' | 'NOTA_DE_DEBITO'; MOTIVO?: number; FACTURA_CDC?: string
   EMAIL?: string
+  DIRECCION?: string; TELEFONO?: string // del RECEPTOR (opcionales). Nunca la dirección del emisor: esa sale del tenant.
 }
 export interface EmitResult { status: 'approved' | 'rejected'; cdc?: string; number?: string; error?: string }
 
