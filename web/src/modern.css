@@ -216,10 +216,14 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .st-chat-body { background: var(--surface-2); }
 
 /* Punto de venta */
-.pos-page-head { align-items: end; }
-.pos-page-head .muted { margin: 5px 0 0; font-size: 13px; }
-.pos-last { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
-.pos-last-mobile { display: none; } /* en escritorio la última venta se muestra en la cabecera */
+.pos-last-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; padding: 8px 10px 8px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); font-size: 13px; }
+.pos-last-bar a { color: var(--brand-text); font-size: 12px; font-weight: 700; }
+.pos-last-receptor { color: var(--muted); }
+.pos-last-receptor b { color: var(--text); }
+.pos-last-close { margin-left: auto; padding: 2px 9px; border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
+.pos-receptor { margin: 8px 0 6px; padding: 7px 10px; border-radius: 10px; background: var(--surface-2); color: var(--muted); font-size: 12px; }
+.pos-receptor b { color: var(--text); }
+.pos-receptor.ok { background: var(--brand-soft); }
 
 /* Confirmación de la venta: diseño propio, se ve bien en teléfono y escritorio sin tabla */
 .pos-review { display: grid; gap: 14px; }
@@ -236,7 +240,6 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .pos-review-sum > div > b { white-space: nowrap; }
 .pos-review-total { font-size: 16px; }
 .pos-review-total > b { font-size: 20px; color: var(--brand-text); }
-.pos-last a { color: var(--brand-text); font-size: 12px; font-weight: 700; }
 .pos-kicker { display: block; color: var(--brand-text); font-size: 10px; font-weight: 800; letter-spacing: .14em; }
 .pos-modern { grid-template-columns: minmax(0, 1fr) minmax(370px, 430px); gap: 20px; }
 .pos-left { min-width: 0; }
@@ -344,17 +347,15 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 /* Escritorio/tablet ancho: SOLO la grilla de productos hace scroll; el carrito y el buscador quedan fijos.
    Cada columna se acota a la altura de la pantalla (desde donde arranca el POS) y desplaza su contenido por dentro. */
 @media (min-width: 951px) {
-  .main:has(.pos-modern) { max-height: calc(100dvh - 71px); overflow: hidden; }
+  /* Sin cabecera de página: el POS arranca pegado a la barra superior y usa todo el alto (71px = barra superior, 32px = márgenes). */
+  .main:has(.pos-modern) { max-height: calc(100dvh - 71px); overflow: hidden; padding-top: 16px; padding-bottom: 16px; }
   .pos-modern { align-items: start; }
-  .pos-left { min-height: 0; display: flex; flex-direction: column; }
-  .pos-catalog { max-height: calc(100dvh - 232px); min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .pos-left { height: calc(100dvh - 103px); min-height: 0; display: flex; flex-direction: column; }
+  .pos-catalog { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .pos-results { flex: 1; min-height: 0; overflow-y: auto; margin-right: -10px; padding-right: 10px; scrollbar-width: thin; }
-  .pos-cart { position: sticky; top: 90px; max-height: calc(100dvh - 232px); overflow-y: auto; scrollbar-width: thin; }
+  .pos-cart { position: sticky; top: 0; max-height: calc(100dvh - 103px); overflow-y: auto; scrollbar-width: thin; }
 }
 @media (max-width: 719px) {
-  .pos-page-head { display: block; }
-  .pos-page-head h1 { font-size: 28px; }
-  .pos-page-head .pill { display: inline-block; margin-top: 10px; }
   .pos-catalog { padding: 17px; }
   .pos-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .pos-product { min-height: 174px; padding: 9px; }

@@ -428,7 +428,7 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
     }
     const { sale, invoiceId } = created
     let invoice = null
-    if (invoiceId) { await submitInvoice(db, invoiceId); invoice = (await db.query('SELECT id, kind, number, provider_number, status, cdc, error FROM invoices WHERE id = $1', [invoiceId])).rows[0] ?? null }
+    if (invoiceId) { await submitInvoice(db, invoiceId); invoice = (await db.query('SELECT id, kind, number, provider_number, status, cdc, error, customer_name, customer_ruc FROM invoices WHERE id = $1', [invoiceId])).rows[0] ?? null }
     return reply.code(201).send({ ...sale, invoice })
   })
 

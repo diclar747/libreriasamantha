@@ -64,7 +64,9 @@ export function financeRoutes(app: FastifyInstance, db: Db) {
   })
   app.put('/customers/:id', async (req) => {
     requirePerm(req, 'customers.write')
-    const b = customer.partial().parse(req.body)
+    // zod 4 aplica los .default() también en .partial(): sin este filtro, guardar solo el correo ponía el límite de crédito en 0.
+    const sent = new Set(Object.keys((req.body as object) ?? {}))
+    const b = Object.fromEntries(Object.entries(customer.partial().parse(req.body)).filter(([k]) => sent.has(k))) as Partial<z.infer<typeof customer>>
     // El límite de crédito es una decisión administrativa
     if (b.credit_limit !== undefined) requirePerm(req, 'credit.grant')
     const keys = Object.keys(b) as (keyof typeof b)[]

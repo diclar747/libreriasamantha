@@ -85,6 +85,8 @@ export default function Pos() {
   const needsCustomer = onCredit && creditAmount > 0 && !customerId
   const availableCredit = selectedCustomer ? Math.max(0, Number(selectedCustomer.credit_limit) - Number(selectedCustomer.balance)) : 0
   const creditExceedsLimit = onCredit && creditAmount > availableCredit && !!selectedCustomer
+  // Se escribió un RUC/CI pero no se aplicó a la venta (no se tocó Buscar o «Usar para la factura»): la factura saldría sin nombre.
+  const pendingDoc = docLookup.replace(/\D/g, '').length >= 5 && docResult?.source !== 'addemail'
   const canCharge = cart.length > 0 && !busy && !invalidOverpayment && (diff >= 0 || onCredit) && !needsCustomer && !creditExceedsLimit
 
   function add(p: any) {
@@ -170,6 +172,7 @@ export default function Pos() {
       let heldCleanupFailed = false
       if (activeHeldId) await api('/held/' + activeHeldId, { method: 'DELETE' }).catch(() => { heldCleanupFailed = true })
       setLast(s); reset(); loadHeld()
+      document.querySelector('.pos-cart')?.scrollTo({ top: 0 }) // el carrito vuelve arriba para la próxima venta
       toast(heldCleanupFailed ? `Venta ${s.number} registrada; revisá la lista de suspendidas` : `Venta ${s.number} registrada`, heldCleanupFailed)
       api('/products?q=' + encodeURIComponent(q)).then(setResults).catch(() => {})
     } catch (e: any) {
@@ -189,7 +192,7 @@ export default function Pos() {
   }
   async function resume(h: any) {
     if (cart.length) { toast('Terminá o cancelá la venta actual antes de retomar otra', true); return }
-    setCart(h.cart); setActiveHeldId(h.id); setPays({}); setOnCredit(false); setCustomerId('')
+    setCart(h.cart); setActiveHeldId(h.id); setPays({}); setOnCredit(false)
   }
   function removeLine(id: number) {
     if (wo && cart.some((line) => line.id === id)) { reset(); return }
@@ -237,10 +240,9 @@ export default function Pos() {
 
   return (
     <>
-      <div className="head pos-page-head"><div><span className="pos-kicker">CAJA Y VENTAS</span><h1>Punto de venta</h1><p className="muted">Agregá productos, elegí cómo pagar y confirmá la venta.</p></div>{last && <div className="pos-last"><span className="pill ok">Última venta {last.number} · {gs(last.total)}{last.change_given > 0 && ` · vuelto ${gs(last.change_given)}`}</span>{last.invoice?.cdc && <button className="small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura</button>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}<Link to="/sales">{['owner', 'admin'].includes(user?.role ?? '') ? 'Ver o anular venta' : 'Ver venta'}</Link></div>}</div>
       <div className="pos pos-modern">
         <div className="pos-left">
-          {last && <div className="pos-last-mobile">{last.invoice?.cdc ? <button className="primary small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura {last.number}</button> : <span className="pill ok">Venta {last.number} registrada</span>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}</div>}
+          {last && <div className="pos-last-bar" role="status"><span className="pill ok">Última venta {last.number} · {gs(last.total)}{last.change_given > 0 && ` · vuelto ${gs(last.change_given)}`}</span>{last.invoice && <span className="pos-last-receptor" title="A nombre de quién salió la factura">Factura a: <b>{last.invoice.customer_ruc ? `${last.invoice.customer_name} · ${last.invoice.customer_ruc}` : 'Consumidor final (sin nombre)'}</b></span>}{last.invoice?.cdc && <button className="primary small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura</button>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}<Link to="/sales">{['owner', 'admin'].includes(user?.role ?? '') ? 'Ver o anular venta' : 'Ver venta'}</Link>{last.invoice && <Link to={`/facturacion?open=${last.invoice.id}`}>Ver factura</Link>}<button type="button" className="pos-last-close" aria-label="Ocultar última venta" onClick={() => setLast(null)}>×</button></div>}
           <section className="card pos-catalog" aria-label="Catálogo de productos">
             <div className="pos-section-heading"><div><span className="pos-kicker">SELECCIONÁ PRODUCTOS</span><h2>Catálogo</h2></div><span className="pos-catalog-count">{results.length} disponibles para elegir</span></div>
             <div className="pos-search"><Icon name="search" size={19} /><input ref={input} autoFocus aria-label="Buscar productos" placeholder="Buscar por nombre, código o escanear código de barras…" value={q}
@@ -291,11 +293,13 @@ export default function Pos() {
           <div className="pos-payment">
             <div className="pos-payment-heading"><div><span className="pos-kicker">COBRO</span><h3>Forma de pago</h3></div><span>Podés combinar medios</span></div>
             <label className="pos-customer">Cliente<select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Consumidor final</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.ruc ? ` · ${c.ruc}` : ''}</option>)}</select></label>
+            <div className={'pos-receptor' + (selectedCustomer?.ruc ? ' ok' : '')}>Factura a nombre de: <b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
             <div className="pos-doc">
               <div className="row" style={{ gap: 6 }}>
                 <input style={{ flex: 1 }} value={docLookup} onChange={(e) => { setDocLookup(e.target.value); setDocResult(null) }} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), lookupDoc())} placeholder="RUC o cédula para facturar" inputMode="numeric" aria-label="RUC o cédula" />
                 <button type="button" onClick={lookupDoc} disabled={docBusy || !docLookup.trim()}>{docBusy ? '…' : 'Buscar'}</button>
               </div>
+              {pendingDoc && !docResult && <p className="pos-payment-warning" style={{ margin: '6px 0 0' }}>Tocá <b>Buscar</b> para poner este documento en la factura.</p>}
               {docResult?.source === 'set' && <div className="okbox" style={{ padding: 8 }}>
                 <b>Encontrado en SET:</b> {docResult.taxpayer.ruc}
                 <input style={{ width: '100%', marginTop: 6 }} value={docName} onChange={(e) => setDocName(e.target.value)} aria-label="Razón social" />
@@ -349,7 +353,7 @@ export default function Pos() {
         <div className="warnbox">{auth.message}</div><p className="muted">Un responsable (administrador) ingresa su usuario y contraseña. Queda registrado quién autorizó y por qué.</p>
         <div className="form"><Field label="Usuario del responsable"><input autoFocus value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} /></Field><Field label="Contraseña"><input type="password" value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} /></Field>
           <Field label="Motivo" span={2}><input value={saleReason} onChange={(e) => setSaleReason(e.target.value)} placeholder="Motivo del descuento" /></Field></div></Modal>}
-      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge} onClick={charge}>{busy ? 'Procesando…' : 'Confirmar y cobrar'}</button></>}>
+      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge || pendingDoc} onClick={charge}>{busy ? 'Procesando…' : 'Confirmar y cobrar'}</button></>}>
         <div className="pos-review">
           <div className="pos-review-items">
             {cart.map((l) => <div className="pos-review-item" key={l.id}>
@@ -364,8 +368,12 @@ export default function Pos() {
             {METHODS.filter(({ key }) => key in pays && Number(pays[key]) > 0).map(({ key, label }) => <div key={key}><span>{label} recibido</span><b>{gs(Number(pays[key]))}</b></div>)}
             {change > 0 && <div><span>Vuelto en efectivo</span><b>{gs(change)}</b></div>}
             {onCredit && creditAmount > 0 && <div><span>A crédito{selectedCustomer ? ' · ' + selectedCustomer.name : ''}</span><b>{gs(creditAmount)}</b></div>}
-            <div><span>Cliente</span><b>{selectedCustomer?.name ?? 'Consumidor final'}</b></div>
+            <div><span>Factura a nombre de</span><b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
           </div>
+          {pendingDoc && <div className="warnbox" style={{ padding: 10 }}>
+            Escribiste el documento <b>{docLookup}</b> pero todavía no se aplicó a la venta: la factura saldría <b>sin nombre</b>.
+            <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary small" onClick={() => { setReview(false); if (!docResult) lookupDoc() }}>Volver y aplicarlo</button><button type="button" className="small" onClick={clearDoc}>Facturar como consumidor final</button></div>
+          </div>}
           <p className="muted" style={{ margin: 0 }}>Revisá los datos: al confirmar se registra la venta y se descuenta el stock.</p>
         </div></Modal>}
       {confirmCancel && <div className="pos-dialog-backdrop"><div className="pos-dialog card" role="dialog" aria-modal="true" aria-labelledby="pos-cancel-title"><span className="pos-dialog-icon"><Icon name="trash" size={23} /></span><h2 id="pos-cancel-title">¿Cancelar esta venta?</h2><p>Se quitarán los {units} {units === 1 ? 'producto' : 'productos'} del carrito y los importes cargados. La venta todavía no fue registrada.</p><div><button ref={cancelBack} onClick={() => { setConfirmCancel(false); cancelTrigger.current?.focus() }}>Seguir vendiendo</button><button className="danger" onClick={() => { reset(); toast('Venta actual cancelada') }}>Sí, cancelar venta</button></div></div></div>}

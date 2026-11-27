@@ -270,7 +270,8 @@ export function aiRoutes(app: FastifyInstance, db: Db, runTest: (message: string
   })
   app.put('/prompts/:id', async (req) => {
     requirePerm(req, 'ai.manage')
-    const b = promptBody.partial().parse(req.body)
+    const sent = new Set(Object.keys((req.body as object) ?? {})) // zod 4 rellena .default() en .partial()
+    const b = Object.fromEntries(Object.entries(promptBody.partial().parse(req.body)).filter(([k]) => sent.has(k))) as Partial<z.infer<typeof promptBody>>
     const keys = Object.keys(b) as (keyof typeof b)[]
     if (!keys.length) throw new HttpError(400, 'Nada para actualizar')
     const { rows } = await db.query(
