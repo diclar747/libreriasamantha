@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api, gs, openKude, paymentMethodLabel, useApp } from '../api'
+import { api, downloadKudePdf, gs, openKude, paymentMethodLabel, useApp } from '../api'
 import ReceptorPicker from '../components/ReceptorPicker'
 import { EmptyRow, Field, fmtDateTime, Modal, Pager, qs, Status, useAsk, useDebounced, useQuery, NumInput } from '../ui'
 
@@ -50,7 +50,7 @@ function SaleDetail({ id, onClose, onChange }: { id: number; onClose: () => void
         {!!s.invoices?.length && <div className="no-print"><h3>Facturación electrónica</h3>
           {s.invoices.map((i: any) => <div key={i.id} className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
             <span>{i.kind === 'invoice' ? 'Factura' : i.kind === 'credit_note' ? 'Nota de crédito' : 'Nota de débito'} <b>{i.provider_number ? `N.º ${i.provider_number}` : i.number}</b> <span className={'pill ' + (i.status === 'approved' ? 'ok' : i.status === 'rejected' ? 'bad' : i.status === 'cancelled' ? '' : 'warn')}>{i.status === 'approved' ? 'Aprobada' : i.status === 'rejected' ? 'Rechazada' : i.status === 'cancelled' ? 'Cancelada' : 'Pendiente'}</span>{i.error && <div className="muted">{i.error}</div>}</span>
-            <span className="row" style={{ gap: 6 }}>{i.cdc && <button className="small" onClick={() => openKude(i.id).catch((e) => toast(e.message, true))}>Comprobante</button>}<Link className="small" to={`/facturacion?open=${i.id}`}>Ver en Facturación</Link></span>
+            <span className="row" style={{ gap: 6 }}>{i.cdc && <><button className="small" onClick={() => downloadKudePdf(i.id).catch((e) => toast(e.message, true))}>Descargar PDF</button><button className="small" onClick={() => openKude(i.id).catch((e) => toast(e.message, true))}>Imprimir</button></>}<Link className="small" to={`/facturacion?open=${i.id}`}>Ver en Facturación</Link></span>
           </div>)}
           {s.status === 'void' && s.invoices.some((i: any) => i.kind === 'credit_note') && <p className="muted" style={{ marginTop: 8 }}>La factura se anuló con una nota de crédito electrónica; el monto se descontó del movimiento de ventas.</p>}
           {s.status === 'void' && s.invoices.some((i: any) => i.kind === 'invoice' && i.status === 'cancelled') && !s.invoices.some((i: any) => i.kind === 'credit_note') && <p className="muted" style={{ marginTop: 8 }}>La factura se canceló en SET; el monto se descontó del movimiento de ventas.</p>}

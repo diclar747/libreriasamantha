@@ -13,6 +13,7 @@ import { HttpError, withTx, type Db } from './db/client.js'
 import { ACC, methodAccount, post, postReturn, saleTax } from './accounting.js'
 import { creditSaleDebt } from './credit.js'
 import { fetchKude } from './oietema.js'
+import { kudeToPdf } from './kudePdf.js'
 import { getSecret } from './secrets.js'
 import { CANCEL_HOURS, cancelAtProvider, cancelDeadline, createInvoice, getSetting, submitInvoice } from './services.js'
 import { activeInvoice, checkVoidable, insertPayment, openSession, processSaleReturn, voidSale } from './routes/sales.js'
@@ -187,6 +188,29 @@ export function invoicingRoutes(app: FastifyInstance, db: Db) {
     const fmt = ((req.query as any).formato as string) || cfg.format || 'A4'
     const html = await fetchKude({ apiKey, tenant: cfg.tenant, establishment: String(cfg.establishment ?? ''), point: String(cfg.point ?? ''), format: cfg.format }, rows[0].cdc, fmt)
     return reply.header('content-type', 'text/html; charset=utf-8').send(html)
+  })
+
+  // PDF del KUDE A4 para descargar (OñeTema no ofrece PDF: se dibuja el HTML oficial con Chromium).
+  app.get('/invoices/:id/pdf', async (req, reply) => {
+    requirePerm(req, 'invoices.view')
+    const id = Number((req.params as any).id)
+    const { rows } = await db.query('SELECT cdc, kind, number, provider_number FROM invoices WHERE id = $1', [id])
+    const inv = rows[0]
+    if (!inv) throw new HttpError(404, 'Comprobante no encontrado')
+    if (!inv.cdc) throw new HttpError(409, 'El comprobante todavía no tiene CDC (no fue aprobado).')
+    const cfg = await getSetting<any>(db, 'invoice')
+    const apiKey = (await getSecret(db, 'oietema_api_key')) ?? ''
+    const html = await fetchKude({ apiKey, tenant: cfg.tenant, establishment: String(cfg.establishment ?? ''), point: String(cfg.point ?? ''), format: cfg.format }, inv.cdc, 'A4')
+    if (/No se encontr[oó] el documento/i.test(html.slice(0, 600))) throw new HttpError(404, 'El facturador no encontró el comprobante con ese CDC.')
+    let pdf: Buffer
+    try { pdf = await kudeToPdf(html) } catch (e: any) { throw new HttpError(503, `No se pudo generar el PDF: ${e.message}`) }
+    const pad = (v: unknown, n: number) => String(v ?? '').replace(/\D/g, '').padStart(n, '0')
+    const fullNo = inv.provider_number && cfg.establishment && cfg.point
+      ? `${pad(cfg.establishment, 3)}-${pad(cfg.point, 3)}-${pad(inv.provider_number, 7)}` : String(inv.number)
+    const label = ({ invoice: 'Factura', credit_note: 'Nota-de-credito', debit_note: 'Nota-de-debito' } as Record<string, string>)[inv.kind] ?? 'Comprobante'
+    const file = `${label}_${fullNo}.pdf`.replace(/[^\w.\-]/g, '_')
+    return reply.header('content-type', 'application/pdf').header('content-disposition', `attachment; filename="${file}"`)
+      .header('cache-control', 'private, no-store').send(pdf)
   })
 
   // ------------------------------------------------------------ Reintentar / corregir receptor

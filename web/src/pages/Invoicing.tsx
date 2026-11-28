@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { api, gs, openKude, paymentMethodLabel, useApp } from '../api'
+import { api, downloadKudePdf, gs, openKude, paymentMethodLabel, useApp } from '../api'
+import { Icon } from '../components/Icons'
 import ReceptorPicker from '../components/ReceptorPicker'
 import { EmptyRow, Field, fmtDateTime, Kpi, Modal, Money, NumInput, Pager, qs, Tabs, today, useDebounced, useQuery } from '../ui'
 
@@ -10,6 +11,10 @@ const STATUS: Record<string, [string, string]> = {
 const KIND: Record<string, string> = { invoice: 'Factura', credit_note: 'Nota de crédito', debit_note: 'Nota de débito' }
 const pill = (s: string) => <span className={'pill ' + (STATUS[s]?.[1] ?? '')}>{STATUS[s]?.[0] ?? s}</span>
 const docNo = (i: any) => i.provider_number ? `N.º ${i.provider_number}` : i.number
+// Número completo como figura en el KUDE: establecimiento-punto-número (001-001-0000021).
+const pad = (v: unknown, n: number) => String(v ?? '').replace(/\D/g, '').padStart(n, '0')
+const docFull = (i: any, cfg?: any) => i.provider_number && cfg?.establishment && cfg?.point
+  ? `${pad(cfg.establishment, 3)}-${pad(cfg.point, 3)}-${pad(i.provider_number, 7)}` : docNo(i)
 
 // Rangos rápidos (hora de Paraguay).
 function range(k: string): { from: string; to: string } {
@@ -30,7 +35,7 @@ const CANCEL_PRESETS: [string, boolean][] = [
 ]
 
 export default function Invoicing() {
-  const { user } = useApp()
+  const { user, toast } = useApp()
   const [sp, setSp] = useSearchParams()
   const [period, setPeriod] = useState('month')
   const [f, setF] = useState({ ...range('month'), kind: '', q: '' })
@@ -110,32 +115,36 @@ export default function Invoicing() {
             {view.map((i) => (
               <tr key={i.id} className="clickable" onClick={() => setOpen(i.id)}>
                 <td>{fmtDateTime(i.created_at)}</td>
-                <td><b>{KIND[i.kind]}</b><div className="muted">{docNo(i)}{i.related_number && ` · de factura ${i.related_provider_number ?? i.related_number}`}</div></td>
-                <td>{i.customer_name}<div className="muted">{i.customer_ruc || 'Sin RUC'}</div></td>
+                <td><div className="inv-doc"><span className={`inv-doc-ico k-${i.kind}`}><Icon name={i.kind === 'invoice' ? 'invoice' : 'receipt'} size={17} /></span>
+                  <div><b>{docFull(i, cfg)}</b><div className="muted">{KIND[i.kind]}{i.related_number && ` · de factura ${i.related_provider_number ? docFull({ provider_number: i.related_provider_number }, cfg) : i.related_number}`}</div></div></div></td>
+                <td><b className="inv-cust">{i.customer_name}</b><div className="muted">{i.customer_ruc || 'Sin RUC'}</div></td>
                 <td>{i.sale_number ?? '—'}{i.sale_status === 'void' && <div><span className="pill bad">venta anulada</span></div>}</td>
                 <td className="num">{i.kind === 'credit_note' ? '−' : ''}{gs(i.total)}</td>
                 <td>{pill(i.status)}
                   {i.status === 'approved' && i.kind === 'invoice' && i.cancel_window_open && <div className="muted" style={{ fontSize: 12 }}>cancelable {i.cancel_hours_left} h más</div>}
                   {(i.error && i.status !== 'approved') && <div className="muted" style={{ fontSize: 12, maxWidth: 260 }}>{i.error}</div>}
                   {i.status === 'cancelled' && i.cancel_reason && <div className="muted" style={{ fontSize: 12, maxWidth: 260 }}>{i.cancel_reason}</div>}</td>
-                <td className="num" onClick={(e) => e.stopPropagation()}>{i.cdc && <button className="small" onClick={() => openKude(i.id).catch(() => {})}>🖨</button>}</td>
+                <td className="num" onClick={(e) => e.stopPropagation()}>{i.cdc && <div className="inv-row-actions">
+                  <button className="icon-btn" title="Descargar PDF" aria-label={`Descargar PDF de ${docFull(i, cfg)}`} onClick={() => downloadKudePdf(i.id).catch((e) => toast(e.message, true))}><Icon name="download" size={17} /></button>
+                  <button className="icon-btn" title="Imprimir" aria-label={`Imprimir ${docFull(i, cfg)}`} onClick={() => openKude(i.id).catch(() => {})}><Icon name="print" size={17} /></button></div>}</td>
               </tr>
             ))}
             {list.data && !view.length && <EmptyRow cols={7} text="No hay comprobantes con estos filtros" />}
           </tbody></table></div>
         <Pager page={page} pages={Math.max(1, Math.ceil(rows.length / size))} total={rows.length} pageSize={size} onPage={setPage} onSize={(s) => { setSize(s); setPage(1) }} />
       </div>
-      {open && <InvoiceDetail id={open} onOpen={setOpen} onClose={() => { setOpen(null); if (sp.get('open')) setSp({}) }} onChange={reload} />}
+      {open && <InvoiceDetail id={open} cfg={cfg} onOpen={setOpen} onClose={() => { setOpen(null); if (sp.get('open')) setSp({}) }} onChange={reload} />}
     </>
   )
 }
 
 // ---------------------------------------------------------------- Detalle de un comprobante y sus acciones
-function InvoiceDetail({ id, onClose, onChange, onOpen }: { id: number; onClose: () => void; onChange: () => void; onOpen: (id: number) => void }) {
+function InvoiceDetail({ id, cfg, onClose, onChange, onOpen }: { id: number; cfg?: any; onClose: () => void; onChange: () => void; onOpen: (id: number) => void }) {
   const { user, toast } = useApp()
   const d = useQuery<any>(`/invoices/${id}`, [id])
   const [modal, setModal] = useState<null | 'cancel' | 'credit' | 'debit' | 'reinvoice' | 'receptor'>(null)
   const [busy, setBusy] = useState(false)
+  const [pdfBusy, setPdfBusy] = useState(false)
   const i = d.data
   const manage = ['owner', 'admin', 'accountant'].includes(user!.role)
   const issue = manage || ['cashier', 'seller'].includes(user!.role)
@@ -156,51 +165,112 @@ function InvoiceDetail({ id, onClose, onChange, onOpen }: { id: number; onClose:
     catch (e: any) { toast(e.message, true) } finally { setBusy(false) }
   }
 
+  const no = docFull(i, cfg)
+  const lines: any[] = Array.isArray(i.lines) && i.lines.length ? i.lines.map((l: any, k: number) => ({ k, name: l.description, qty: l.qty, tax: l.tax_rate, total: l.amount }))
+    : i.items.map((it: any) => ({ k: it.id, name: it.name, qty: it.qty, tax: it.tax_rate, total: it.total }))
+  const iva10 = Math.round(Number(i.tax10) / 11), iva5 = Math.round(Number(i.tax5) / 21)
+  const initials = String(i.customer_name ?? '?').replace(/[^A-Za-zÁÉÍÓÚÑáéíóúñ ,]/g, '').split(/[ ,]+/).filter(Boolean).slice(0, 2).map((w: string) => w[0]).join('').toUpperCase() || 'CF'
+  const copyCdc = () => navigator.clipboard?.writeText(i.cdc).then(() => toast('CDC copiado'))
+  async function pdf() {
+    setPdfBusy(true)
+    try { toast(`Descargado: ${await downloadKudePdf(i.id)}`) } catch (e: any) { toast(e.message, true) } finally { setPdfBusy(false) }
+  }
+  const hasFoot = canRetry || canReceptor || canReinvoice || canNotes || canCancel
+
   return (
-    <Modal title={`${KIND[i.kind]} ${docNo(i)}`} onClose={onClose} wide="xl" footer={<>
-      {i.cdc && <><button onClick={() => openKude(i.id).catch((e) => toast(e.message, true))}>🖨 Imprimir A4</button><button onClick={() => openKude(i.id, 'ticket').catch((e) => toast(e.message, true))}>Ticket</button></>}
+    <Modal title={`${KIND[i.kind]} ${no}`} className="inv-modal" onClose={onClose} wide="xl" footer={hasFoot ? <>
+      {canCancel && <button className="danger inv-foot-danger" onClick={() => setModal('cancel')}>Cancelar factura</button>}
       {canRetry && <button onClick={retry} disabled={busy}>{busy ? 'Enviando…' : 'Reintentar envío'}</button>}
       {canReceptor && <button onClick={() => setModal('receptor')}>Cambiar cliente y reenviar</button>}
-      {canReinvoice && <button className="primary" onClick={() => setModal('reinvoice')}>Volver a facturar</button>}
       {canNotes && <><button onClick={() => setModal('debit')}>Nota de débito</button><button onClick={() => setModal('credit')}>Nota de crédito</button></>}
-      {canCancel && <button className="danger" onClick={() => setModal('cancel')}>Cancelar factura</button>}
-    </>}>
-      <div className="stack">
-        <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{pill(i.status)}
-          {isInv && i.status === 'approved' && (i.has_active_notes
-            ? <span className="muted">Tiene notas emitidas: ya no se cancela, se ajusta con notas de crédito o débito.</span>
-            : i.cancel_window_open
-              ? <span className="muted">Se puede cancelar durante {i.cancel_hours_left} h más (hasta {fmtDateTime(i.cancel_deadline)}).</span>
-              : <span className="muted">Pasaron las 48 h: para dejarla sin efecto o corregirla, usá una nota de crédito.</span>)}
+      {canReinvoice && <button className="primary" onClick={() => setModal('reinvoice')}>Volver a facturar</button>}
+    </> : undefined}>
+      <section className={`inv-hero k-${i.kind} s-${i.status}`}>
+        <div className="inv-hero-main">
+          <div className="inv-hero-icon"><Icon name={i.kind === 'invoice' ? 'invoice' : 'receipt'} size={26} /></div>
+          <div className="inv-hero-id">
+            <span className="inv-eyebrow">{KIND[i.kind]} electrónica · SIFEN</span>
+            <strong className="inv-number">{no}</strong>
+            <div className="inv-chips">{pill(i.status)}
+              {isInv && i.status === 'approved' && !i.has_active_notes && i.cancel_window_open && <span className="inv-chip"><Icon name="clock" size={13} /> cancelable {i.cancel_hours_left} h más</span>}
+              {i.sale && <Link className="inv-chip link" to={`/sales?open=${i.sale.id}`}>Venta {i.sale.number}</Link>}
+              {i.sale?.status === 'void' && <span className="pill bad">venta anulada</span>}
+            </div>
+          </div>
         </div>
-        {i.error && i.status !== 'approved' && <div className="card" style={{ borderColor: 'var(--danger)', padding: 12 }}><b>Respuesta de SET:</b> {i.error}</div>}
-        {i.status === 'cancelled' && <div className="card" style={{ padding: 12 }}><b>Cancelado</b> el {fmtDateTime(i.cancelled_at)}{i.cancelled_by_name && ` por ${i.cancelled_by_name}`}. Motivo: {i.cancel_reason}{i.cancel_protocol && <> · Protocolo SIFEN <b>{i.cancel_protocol}</b></>}</div>}
-        <dl className="dl">
-          <div><dt>Número SET</dt><dd>{i.provider_number ?? '—'}</dd></div>
-          <div><dt>Número interno</dt><dd>{i.number}</dd></div>
-          <div><dt>Emitido</dt><dd>{fmtDateTime(i.created_at)}{i.created_by_name && ` · ${i.created_by_name}`}</dd></div>
-          <div><dt>Aprobado</dt><dd>{i.approved_at ? fmtDateTime(i.approved_at) : '—'}</dd></div>
-          <div><dt>Cliente</dt><dd>{i.customer_name}<br /><span className="muted">{i.customer_ruc || 'Consumidor final (sin RUC)'}</span></dd></div>
-          <div><dt>Total</dt><dd><b>{gs(i.total)}</b><br /><span className="muted">Grav. 10% {gs(i.tax10)} · 5% {gs(i.tax5)} · Exento {gs(i.exempt)}</span></dd></div>
-          {i.sale && <div><dt>Venta</dt><dd><Link to={`/sales?open=${i.sale.id}`}>{i.sale.number}</Link> {i.sale.status === 'void' && <span className="pill bad">anulada</span>}{Number(i.sale.returned_total) > 0 && <span className="muted"> · acreditado {gs(i.sale.returned_total)}</span>}</dd></div>}
-          {i.related_invoice_id && <div><dt>Factura original</dt><dd><a href="#" onClick={(e) => { e.preventDefault(); onOpen(i.related_invoice_id) }}>{i.related_provider_number ?? i.related_number}</a></dd></div>}
-          {i.motive && <div><dt>Motivo</dt><dd>{i.motive} — {i.motive_label}{i.reason && <><br /><span className="muted">{i.reason}</span></>}</dd></div>}
-          <div style={{ gridColumn: '1 / -1' }}><dt>CDC</dt><dd style={{ wordBreak: 'break-all', fontFamily: 'monospace' }}>{i.cdc ?? '—'} {i.cdc && <button className="small" onClick={() => navigator.clipboard?.writeText(i.cdc).then(() => toast('CDC copiado'))}>Copiar</button>}</dd></div>
-        </dl>
+        <div className="inv-hero-total">
+          <span>{i.kind === 'credit_note' ? 'Total acreditado' : 'Total'}</span>
+          <strong>{i.kind === 'credit_note' ? '−' : ''}{gs(i.total)}</strong>
+          <small>IVA incluido · IVA {gs(iva10 + iva5)}</small>
+        </div>
+      </section>
 
-        <h3 style={{ margin: '6px 0 0' }}>Detalle</h3>
-        <table><thead><tr><th>Descripción</th><th className="num">Cant.</th><th className="num">IVA</th><th className="num">Importe</th></tr></thead><tbody>
-          {(Array.isArray(i.lines) && i.lines.length ? i.lines.map((l: any, k: number) => ({ k, name: l.description, qty: l.qty, tax: l.tax_rate, total: l.amount }))
-            : i.items.map((it: any) => ({ k: it.id, name: it.name, qty: it.qty, tax: it.tax_rate, total: it.total }))).map((l: any) =>
-            <tr key={l.k}><td>{l.name}</td><td className="num">{l.qty}</td><td className="num">{l.tax ? l.tax + '%' : 'Exento'}</td><td className="num">{gs(l.total)}</td></tr>)}
-          {!i.lines?.length && Number(i.sale?.discount) > 0 && <tr><td colSpan={3} className="muted">Descuento general prorrateado</td><td className="num">−{gs(i.sale.discount)}</td></tr>}
-        </tbody></table>
+      {i.cdc && <div className="inv-actions">
+        <button className="primary" onClick={pdf} disabled={pdfBusy}><Icon name="download" size={18} />{pdfBusy ? 'Generando PDF…' : 'Descargar PDF'}</button>
+        <button onClick={() => openKude(i.id).catch((e) => toast(e.message, true))}><Icon name="print" size={18} />Imprimir A4</button>
+        <button onClick={() => openKude(i.id, 'ticket').catch((e) => toast(e.message, true))}><Icon name="ticket" size={18} />Ticket</button>
+        <button onClick={copyCdc}><Icon name="copy" size={18} />Copiar CDC</button>
+      </div>}
 
-        {(!!i.notes?.length || !!i.siblings?.length) && <><h3 style={{ margin: '6px 0 0' }}>Documentos relacionados</h3>
-          <table><tbody>{[...i.notes, ...i.siblings].map((n: any) => <tr key={n.id} className="clickable" onClick={() => onOpen(n.id)}>
-            <td>{KIND[n.kind]} <b>{docNo(n)}</b>{n.motive_label && <div className="muted">{n.motive_label}</div>}</td><td>{fmtDateTime(n.created_at)}</td>
-            <td className="num">{n.kind === 'credit_note' ? '−' : ''}{gs(n.total)}</td><td>{pill(n.status)}</td></tr>)}</tbody></table></>}
+      {i.error && i.status !== 'approved' && <div className="errbox"><b>Respuesta de SET:</b> {i.error}</div>}
+      {i.status === 'cancelled' && <div className="warnbox"><b>Cancelado</b> el {fmtDateTime(i.cancelled_at)}{i.cancelled_by_name && ` por ${i.cancelled_by_name}`}. Motivo: {i.cancel_reason}{i.cancel_protocol && <> · Protocolo SIFEN <b>{i.cancel_protocol}</b></>}</div>}
+      {isInv && i.status === 'approved' && (i.has_active_notes
+        ? <div className="inv-note">Tiene notas emitidas: ya no se cancela; se ajusta con notas de crédito o débito.</div>
+        : !i.cancel_window_open && <div className="inv-note">Pasaron las 48 h: para dejarla sin efecto o corregirla, usá una nota de crédito.</div>)}
+
+      <div className="inv-grid">
+        <div className="inv-panel">
+          <h4><Icon name="user" size={16} />Cliente</h4>
+          <div className="inv-party">
+            <span className="inv-avatar">{i.customer_ruc ? initials : 'CF'}</span>
+            <div><b>{i.customer_name}</b><span>{i.customer_ruc ? `RUC ${i.customer_ruc}` : 'Consumidor final (sin RUC)'}</span></div>
+          </div>
+          <dl className="inv-facts">
+            {i.sale && <div><dt>Venta</dt><dd><Link to={`/sales?open=${i.sale.id}`}>{i.sale.number}</Link>{Number(i.sale.returned_total) > 0 && <span className="muted"> · acreditado {gs(i.sale.returned_total)}</span>}</dd></div>}
+            {i.related_invoice_id && <div><dt>Factura original</dt><dd><a href="#" onClick={(e) => { e.preventDefault(); onOpen(i.related_invoice_id) }}>{i.related_provider_number ? docFull({ provider_number: i.related_provider_number }, cfg) : i.related_number}</a></dd></div>}
+            {i.motive && <div><dt>Motivo</dt><dd>{i.motive} — {i.motive_label}{i.reason && <><br /><span className="muted">{i.reason}</span></>}</dd></div>}
+            <div><dt>Ref. interna</dt><dd>{i.number}</dd></div>
+          </dl>
+        </div>
+        <div className="inv-panel">
+          <h4><Icon name="shield" size={16} />Trazabilidad SET</h4>
+          <ol className="inv-timeline">
+            <li className="done"><b>Emitido</b><span>{fmtDateTime(i.created_at)}{i.created_by_name && ` · ${i.created_by_name}`}</span></li>
+            {i.approved_at ? <li className="done"><b>Aprobado por SET</b><span>{fmtDateTime(i.approved_at)}</span></li>
+              : i.status === 'rejected' ? <li className="bad"><b>Rechazado por SET</b><span>Revisá la respuesta arriba</span></li>
+                : i.status === 'pending' ? <li className="wait"><b>Esperando a SET</b><span>Reintentá el envío</span></li> : null}
+            {i.status === 'cancelled' && <li className="bad"><b>Cancelado</b><span>{fmtDateTime(i.cancelled_at)}</span></li>}
+            {isInv && i.status === 'approved' && !i.has_active_notes && i.cancel_window_open && <li className="next"><b>Cancelable hasta</b><span>{fmtDateTime(i.cancel_deadline)}</span></li>}
+          </ol>
+        </div>
       </div>
+
+      {i.cdc && <div className="inv-cdc">
+        <div><span>CDC · Código de control del documento</span><code>{String(i.cdc).match(/.{1,4}/g)!.join(' ')}</code></div>
+        <button className="small" onClick={copyCdc}><Icon name="copy" size={15} />Copiar</button>
+      </div>}
+
+      <div className="inv-panel flush">
+        <h4><Icon name="receipt" size={16} />Detalle</h4>
+        <div className="table-wrap"><table className="inv-lines"><thead><tr><th>Descripción</th><th className="num">Cant.</th><th className="num">IVA</th><th className="num">Importe</th></tr></thead><tbody>
+          {lines.map((l) => <tr key={l.k}><td>{l.name}</td><td className="num">{l.qty}</td><td className="num"><span className="inv-tax">{l.tax ? l.tax + '%' : 'Exento'}</span></td><td className="num">{gs(l.total)}</td></tr>)}
+          {!i.lines?.length && Number(i.sale?.discount) > 0 && <tr><td colSpan={3} className="muted">Descuento general prorrateado</td><td className="num">−{gs(i.sale.discount)}</td></tr>}
+        </tbody></table></div>
+        <div className="inv-sums">
+          {Number(i.tax10) > 0 && <div><span>Gravado 10%</span><b>{gs(i.tax10)}</b></div>}
+          {Number(i.tax5) > 0 && <div><span>Gravado 5%</span><b>{gs(i.tax5)}</b></div>}
+          {Number(i.exempt) > 0 && <div><span>Exento</span><b>{gs(i.exempt)}</b></div>}
+          <div><span>IVA liquidado{iva10 && iva5 ? ` (10%: ${gs(iva10)} · 5%: ${gs(iva5)})` : ''}</span><b>{gs(iva10 + iva5)}</b></div>
+          <div className="grand"><span>Total</span><b>{i.kind === 'credit_note' ? '−' : ''}{gs(i.total)}</b></div>
+        </div>
+      </div>
+
+      {(!!i.notes?.length || !!i.siblings?.length) && <div className="inv-panel flush">
+        <h4><Icon name="invoice" size={16} />Documentos relacionados</h4>
+        <div className="table-wrap"><table><tbody>{[...i.notes, ...i.siblings].map((n: any) => <tr key={n.id} className="clickable" onClick={() => onOpen(n.id)}>
+          <td>{KIND[n.kind]} <b>{docFull(n, cfg)}</b>{n.motive_label && <div className="muted">{n.motive_label}</div>}</td><td>{fmtDateTime(n.created_at)}</td>
+          <td className="num">{n.kind === 'credit_note' ? '−' : ''}{gs(n.total)}</td><td>{pill(n.status)}</td></tr>)}</tbody></table></div>
+      </div>}
 
       {modal === 'cancel' && <CancelModal inv={i} onClose={() => setModal(null)} onDone={(r) => {
         done(r.sale_voided ? 'Factura cancelada en SET y venta anulada (dinero y stock devueltos)' : 'Factura cancelada en SET')

@@ -35,7 +35,19 @@ export async function openKude(invoiceId: number, formato?: string): Promise<voi
     setTimeout(() => { try { w.focus(); w.print() } catch { /* el usuario imprime manualmente */ } }, 500)
   } catch (e) { w.close(); throw e }
 }
-export const paymentMethodLabel = (method: string) => ({ cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', check: 'Cheque', online: 'Pago en línea', advance: 'Anticipo' })[method as 'cash' | 'card' | 'transfer' | 'check' | 'online' | 'advance'] ?? method
+// Descarga el PDF A4 del comprobante (el servidor dibuja el KUDE oficial). Devuelve el nombre del archivo.
+export async function downloadKudePdf(invoiceId: number): Promise<string> {
+  const token = localStorage.getItem(TOKEN_KEY)
+  const res = await fetch(`/api/invoices/${invoiceId}/pdf`, { headers: { ...(token ? { authorization: `Bearer ${token}` } : {}) } })
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error ?? 'No se pudo generar el PDF') }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `comprobante-${invoiceId}.pdf`
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a'); a.href = url; a.download = name
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  return name
+}
+export const paymentMethodLabel =(method: string) => ({ cash: 'Efectivo', card: 'Tarjeta', transfer: 'Transferencia', check: 'Cheque', online: 'Pago en línea', advance: 'Anticipo' })[method as 'cash' | 'card' | 'transfer' | 'check' | 'online' | 'advance'] ?? method
 
 interface Ctx { user: User | null; login(u: string, p: string): Promise<void>; passwordChanged(): void; logout(): void; toast(msg: string, err?: boolean): void }
 const AuthCtx = createContext<Ctx>(null as never)
