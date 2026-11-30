@@ -38,7 +38,11 @@ export interface FacturaPayload {
   EMAIL?: string
   DIRECCION?: string; TELEFONO?: string // del RECEPTOR (opcionales). Nunca la dirección del emisor: esa sale del tenant.
 }
-export interface EmitResult { status: 'approved' | 'rejected'; cdc?: string; number?: string; error?: string }
+export interface EmitResult {
+  status: 'approved' | 'rejected'; cdc?: string; number?: string; error?: string
+  // Envío del KUDE por correo (lo hace OñeTema): a quién y lo que respondió ("correo enviado correctamente" o el error).
+  email?: string | null; emailSent?: boolean; emailMessage?: string
+}
 
 export async function emitir(cfg: OietemaConfig, p: FacturaPayload): Promise<EmitResult> {
   const base = cfg.base ?? DEFAULT_BASE
@@ -66,7 +70,9 @@ export function parseEmit(text: string): EmitResult {
   const cdc = text.match(/CDC:\s*([0-9]{40,44})/)?.[1]
   const num = text.match(/NUM:\s*([^\-\s]+)\s*-\s*CDC/)?.[1]
   // Aprobada si trae un CDC válido y no viene marcada como error.
-  if (cdc && !/Estado:\s*error/i.test(text)) return { status: 'approved', cdc, number: num }
+  const emailMessage = text.split('\n').map((l) => l.trim()).find((l) => /correo|e-?mail/i.test(l))?.slice(0, 300)
+  const emailSent = !!emailMessage && /enviad|sent/i.test(emailMessage) && !/no\s+(se\s+)?(pudo|fue|enviad)|error|fall/i.test(emailMessage)
+  if (cdc && !/Estado:\s*error/i.test(text)) return { status: 'approved', cdc, number: num, emailSent, emailMessage }
   const msg = text.match(/Mensaje:\s*([^\n]+)/i)?.[1]?.trim()
     || text.match(/ERROR[^\n:]*:\s*([^\n]+)/i)?.[1]?.trim()
     || text.trim().slice(0, 300)

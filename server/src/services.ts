@@ -70,7 +70,7 @@ async function saleLines(q: Q, saleId: number, total: number): Promise<DocLine[]
 // Modo "oietema": facturación electrónica real. Arma el documento desde la fila `invoices` (+ ítems propios o los de la venta).
 async function emitirElectronica(db: Db, inv: any, cfg: any): Promise<EmitResult> {
   const oietemaCfg = await oietemaConfig(db, cfg)
-  const { rows: sr } = await db.query('SELECT credit_amount, customer_id FROM sales WHERE id = $1', [inv.sale_id])
+  const { rows: sr } = await db.query('SELECT credit_amount, customer_id, invoice_email FROM sales WHERE id = $1', [inv.sale_id])
   const sale = sr[0] ?? {}
   const customerId = inv.customer_id ?? sale.customer_id ?? null
 
@@ -79,7 +79,8 @@ async function emitirElectronica(db: Db, inv: any, cfg: any): Promise<EmitResult
   // Correo del receptor: OñeTema le envía la factura (KUDE) por correo. Sale del cliente, o del pedido online si no hay cliente.
   const { rows: cu } = customerId ? await db.query('SELECT doc_type, taxpayer, persona, email, address, phone FROM customers WHERE id = $1', [customerId]) : { rows: [] as any[] }
   const c = cu[0]
-  let email: string | null = c?.email || null
+  // Primero el correo que el cajero cargó en esa venta; después el del cliente.
+  let email: string | null = sale.invoice_email?.trim() || c?.email?.trim() || null
   // Dirección y teléfono del RECEPTOR: los del cliente, o los del pedido online. Si no hay, no se manda nada
   // (jamás la dirección de la librería: esa es del emisor y OñeTema ya la toma del tenant).
   let address: string | null = c?.address?.trim() || null
@@ -116,7 +117,7 @@ async function emitirElectronica(db: Db, inv: any, cfg: any): Promise<EmitResult
     if (!orig?.cdc) throw new Error('La factura original no tiene CDC aprobado: no se puede emitir la nota.')
     payload.FACTURA_CDC = orig.cdc
   }
-  return emitir(oietemaCfg, payload)
+  return { ...(await emitir(oietemaCfg, payload)), email }
 }
 
 export type DocKind = 'invoice' | 'credit_note' | 'debit_note'
@@ -157,6 +158,11 @@ export async function submitInvoice(db: Db, id: number) {
       `UPDATE invoices SET status = $2, cdc = $3, provider_number = COALESCE($4, provider_number), error = $5, attempts = attempts + 1,
          approved_at = CASE WHEN $2 = 'approved' THEN now() ELSE approved_at END WHERE id = $1`,
       [id, r.status, r.cdc ?? null, r.number ?? null, r.error ?? null])
+    if (mode === 'oietema' && r.status === 'approved') {
+      const m = r as EmitResult
+      await db.query('UPDATE invoices SET email = $2, email_status = $3, email_message = $4 WHERE id = $1',
+        [id, m.email ?? null, !m.email ? 'none' : m.emailSent ? 'sent' : 'not_confirmed', m.emailMessage ?? null])
+    }
     if (r.status === 'rejected') await notify(db, { type: 'invoice_rejected', title: `${label} rechazada ${inv.number}`, body: r.error ?? 'Revisá los datos del receptor.', link: `/facturacion?open=${id}`, dedupeKey: `inv-rej:${id}:${inv.attempts}` }).catch(() => {})
   } catch (e: any) {
     await db.query(`UPDATE invoices SET status = 'pending', error = $2, attempts = attempts + 1 WHERE id = $1`, [id, e.message])

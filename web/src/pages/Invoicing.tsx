@@ -229,6 +229,9 @@ function InvoiceDetail({ id, cfg, onClose, onChange, onOpen }: { id: number; cfg
             {i.sale && <div><dt>Venta</dt><dd><Link to={`/sales?open=${i.sale.id}`}>{i.sale.number}</Link>{Number(i.sale.returned_total) > 0 && <span className="muted"> · acreditado {gs(i.sale.returned_total)}</span>}</dd></div>}
             {i.related_invoice_id && <div><dt>Factura original</dt><dd><a href="#" onClick={(e) => { e.preventDefault(); onOpen(i.related_invoice_id) }}>{i.related_provider_number ? docFull({ provider_number: i.related_provider_number }, cfg) : i.related_number}</a></dd></div>}
             {i.motive && <div><dt>Motivo</dt><dd>{i.motive} — {i.motive_label}{i.reason && <><br /><span className="muted">{i.reason}</span></>}</dd></div>}
+            {i.email_status && <div><dt>Correo</dt><dd>{i.email_status === 'none'
+              ? <span className="pill bad">No se envió: la venta no tenía correo</span>
+              : <>{i.email} <span className={'pill ' + (i.email_status === 'sent' ? 'ok' : 'warn')} title={i.email_message || ''}>{i.email_status === 'sent' ? 'enviado por OñeTema' : 'OñeTema no confirmó el envío'}</span></>}</dd></div>}
             <div><dt>Ref. interna</dt><dd>{i.number}</dd></div>
           </dl>
         </div>

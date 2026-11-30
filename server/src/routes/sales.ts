@@ -47,6 +47,9 @@ const saleBody = z.object({
   idempotencyKey: z.string().min(8).max(80).optional(),
   // El POS permite vender un producto aunque no tenga stock (el libro está en la mano): el stock queda en negativo como aviso de reposición.
   allowNoStock: z.boolean().default(false),
+  // Correo al que OñeTema envía la factura electrónica. Obligatorio si la facturación electrónica está activa
+  // (si no viene, se usa el correo guardado del cliente).
+  email: z.string().trim().toLowerCase().max(120).email('El correo no es válido').nullish().or(z.literal('').transform(() => null)),
 })
 
 // Valida y completa el detalle exigido por cada medio de cobro.
@@ -298,6 +301,16 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
     try { created = await withTx(db, async (tx) => {
       const session = await openSession(tx, user.id)
       if (!session) throw new HttpError(409, 'Abrí la caja antes de vender')
+      // Factura electrónica: sin correo del cliente no se cierra la venta (OñeTema le envía el comprobante por correo).
+      const invCfg = await getSetting(tx, 'invoice')
+      let invoiceEmail: string | null = b.email ?? null
+      if (invCfg.enabled && invCfg.mode === 'oietema') {
+        const saved = b.customerId ? (await tx.query('SELECT email FROM customers WHERE id = $1', [b.customerId])).rows[0]?.email?.trim() : null
+        invoiceEmail ||= saved || null
+        if (!invoiceEmail) throw new HttpError(400, 'Falta el correo del cliente: es obligatorio para enviarle la factura electrónica')
+        // Cliente guardado sin correo: queda guardado para las próximas facturas.
+        if (b.customerId && !saved) await tx.query("UPDATE customers SET email = $2 WHERE id = $1 AND coalesce(trim(email),'') = ''", [b.customerId, invoiceEmail])
+      }
 
       const approver = b.approvalToken ? approvals.get(b.approvalToken) : undefined
       if (b.approvalToken && (!approver || approver.expires < Date.now())) throw new HttpError(403, 'La autorización venció: pedila de nuevo')
@@ -386,6 +399,7 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
         [number, b.customerId ?? null, user.id, session.id, subtotal, b.discount, total, paid, credit, change, b.discount > 0 ? 'amount' : null, b.discount > 0 ? discPct : null, b.discountReason ?? null, usedApproval ? approver!.userId : null])
       if (b.idempotencyKey) await tx.query('UPDATE sales SET idempotency_key = $2 WHERE id = $1', [s[0].id, b.idempotencyKey])
       const saleId = s[0].id as number
+      if (invoiceEmail) await tx.query('UPDATE sales SET invoice_email = $2 WHERE id = $1', [saleId, invoiceEmail])
 
       for (const l of lines) {
         await tx.query(
@@ -412,7 +426,7 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
         items: lines.map((l) => ({ total: l.total, tax_rate: l.p.tax_rate, qty: l.qty, cost: Number(l.p.cost), kind: l.p.kind })),
       })
       let invoiceId: number | null = null
-      if ((await getSetting(tx, 'invoice')).enabled) {
+      if (invCfg.enabled) {
         const { rows: cu } = b.customerId ? await tx.query('SELECT name, ruc FROM customers WHERE id = $1', [b.customerId]) : { rows: [] as any[] }
         invoiceId = await createInvoice(tx, {
           saleId, customerName: cu[0]?.name ?? 'Consumidor final', customerRuc: cu[0]?.ruc ?? null, total,
