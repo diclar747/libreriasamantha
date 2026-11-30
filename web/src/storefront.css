@@ -409,3 +409,8 @@ html.chat-open, html.chat-open body { overflow: hidden; overscroll-behavior: non
   .sf-cline { grid-template-columns: 40px minmax(0, 1fr) auto; } .sf-cline-total { grid-column: 2 / -1; text-align: left; min-width: 0; font-size: 12.5px; color: var(--muted); }
   .sf-cline .sf-step { grid-row: 1; grid-column: 3; }
 }
+
+/* Correo obligatorio en el checkout (ahí llega la factura electrónica) */
+.st-req { color: #c0392b; }
+.st-checkout input[aria-invalid="true"] { border-color: #c0392b; }
+.st-warn { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #a5281b; font-size: 13px; }

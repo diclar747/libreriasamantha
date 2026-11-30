@@ -16,8 +16,8 @@ interface Item { productId: number; name: string; price: number; qty: number }
 interface State {
   cart: Item[]
   results?: { id: number; name: string; price: number; available: number }[]
-  step?: 'name' | 'delivery' | 'zone' | 'address' | 'confirm'
-  draft?: { name?: string; method?: 'pickup' | 'delivery'; zoneId?: number; address?: string }
+  step?: 'name' | 'email' | 'delivery' | 'zone' | 'address' | 'confirm'
+  draft?: { name?: string; email?: string; method?: 'pickup' | 'delivery'; zoneId?: number; address?: string }
 }
 
 const gs = (n: number) => 'Gs. ' + n.toLocaleString('es-PY')
@@ -84,8 +84,14 @@ async function handle(db: Db, channel: string, externalId: string, st: State, ra
     st.draft ??= {}
     if (st.step === 'name') {
       if (raw.trim().length < 2) return '¿A nombre de quién preparo el pedido?'
-      st.draft.name = raw.trim(); st.step = 'delivery'
-      return 'Gracias. ¿Retirás en el local o querés delivery? (respondé "retiro" o "delivery")'
+      st.draft.name = raw.trim(); st.step = 'email'
+      return 'Gracias. ¿A qué correo electrónico te enviamos la factura? (es obligatorio)'
+    }
+    if (st.step === 'email') {
+      const mail = raw.trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(mail)) return 'Necesito un correo válido (por ejemplo nombre@gmail.com): ahí te llega la factura electrónica.'
+      st.draft.email = mail; st.step = 'delivery'
+      return '¿Retirás en el local o querés delivery? (respondé "retiro" o "delivery")'
     }
     if (st.step === 'delivery') {
       if (t.startsWith('retiro') || t.startsWith('retirar')) { st.draft.method = 'pickup'; st.step = 'confirm' }
@@ -111,7 +117,7 @@ async function handle(db: Db, channel: string, externalId: string, st: State, ra
         const phone = channel === 'whatsapp' ? externalId : 'sin-telefono'
         try {
           const { order, payment } = await createOrder(db, {
-            customer: { name: st.draft.name!, phone: phone.length >= 6 ? phone : '000000' },
+            customer: { name: st.draft.name!, phone: phone.length >= 6 ? phone : '000000', email: st.draft.email! },
             items: st.cart.map((i) => ({ productId: i.productId, qty: i.qty })),
             delivery: { method: st.draft.method!, zoneId: st.draft.zoneId, address: st.draft.address },
           }, channel === 'whatsapp' ? 'whatsapp' : 'web')

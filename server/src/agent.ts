@@ -279,6 +279,7 @@ const TOOLS: Record<string, { schema: z.ZodTypeAny; run: (ctx: Ctx, a: any) => P
       const email = clip(a.email || acc?.email || '', 120) || null
       if (name.length < 2) throw new ToolError('Falta el nombre de quien recibe o retira el pedido.')
       if (digits(phone).length < 6) throw new ToolError('Falta un teléfono de contacto (con WhatsApp si es posible).')
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) throw new ToolError(email ? `El correo "${email}" no es válido: pedile que lo escriba de nuevo.` : 'Falta el correo electrónico del cliente: es OBLIGATORIO porque ahí le llega la factura electrónica. Pedíselo.')
       let cityId: number | null = null, cityName: string | null = null, address: string | null = a.address ?? null, reference: string | null = a.reference ?? null, fee = 0, eta: string | null = null
       if (a.delivery === 'delivery') {
         const saved = a.use_saved_address && acc?.address ? acc.address : null
@@ -424,7 +425,7 @@ Para herramientas de ACCIÓN (cart_add, cart_set, cart_clear, add_school_list, p
 - Para mostrar productos usá show_products (tarjetas con foto, precio y botón «Agregar»): no repitas en el texto todo lo que ya muestran las tarjetas. Máximo 6 tarjetas por respuesta.
 - Si el cliente no sabe qué elegir, preguntá una cosa concreta (para quién es, edad, versión, presupuesto) y recomendá 1 a 3 opciones reales con el motivo.
 - Si pide "agregalo" / "la primera" / "ese", resolvé a qué producto se refiere por la conversación y agregalo con cart_add; confirmá la cantidad.
-- Para cerrar la compra: confirmá el carrito, preguntá si retira o quiere delivery (y ciudad/dirección), cómo paga y los datos que falten (nombre y teléfono si no hay sesión). Con todo completo llamá a prepare_checkout. Si tiene sesión y dirección guardada, ofrecé usarla (use_saved_address).
+- Para cerrar la compra: confirmá el carrito, preguntá si retira o quiere delivery (y ciudad/dirección), cómo paga y los datos que falten (nombre, teléfono y correo electrónico si no hay sesión; el correo es OBLIGATORIO porque ahí le llega la factura electrónica). Con todo completo llamá a prepare_checkout. Si tiene sesión y dirección guardada, ofrecé usarla (use_saved_address).
 - Con tarjeta el pago se hace con un enlace seguro; con transferencia se muestra la cuenta y sube el comprobante; contra entrega solo en delivery si está habilitado. NUNCA digas que un pago está recibido: eso lo confirma el sistema (mirá el estado del pedido).
 - Estado de pedidos: con sesión iniciada usá my_orders / order_status. Sin sesión pedí número de pedido + código de seguimiento (o teléfono de la compra), o sugerí iniciar sesión. Explicá el estado con palabras simples y qué sigue.
 - Registro e ingreso: NO pidas ni recibas contraseñas, tarjetas ni datos bancarios por chat. Para ingresar o crear cuenta mostrá los botones con links:["login"] o ["register"] y explicá el beneficio (seguir pedidos, guardar direcciones y favoritos).

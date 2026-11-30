@@ -18,7 +18,8 @@ import { insertPayment } from './routes/sales.js'
 import { availability, effectivePrice } from './pricing.js'
 
 export const orderInput = z.object({
-  customer: z.object({ name: z.string().min(2), phone: z.string().min(6), email: z.string().nullish(), ruc: z.string().nullish() }),
+  // El correo es obligatorio: OñeTema le envía ahí la factura electrónica del pedido.
+  customer: z.object({ name: z.string().min(2), phone: z.string().min(6), email: z.string({ error: 'Falta el correo electrónico: ahí te llega la factura' }).trim().toLowerCase().max(120).email('Escribí un correo válido: ahí te llega la factura'), ruc: z.string().nullish() }),
   items: z.array(z.object({ productId: z.number().int(), qty: z.number().int().positive().max(1000) })).min(1),
   delivery: z.object({ method: z.enum(['pickup', 'delivery']), zoneId: z.number().int().nullish(), cityId: z.number().int().nullish(), address: z.string().max(250).nullish(), reference: z.string().max(200).nullish(), zone: z.string().max(80).nullish(), neighborhood: z.string().max(80).nullish() }),
   paymentMethod: z.enum(['bancard', 'transfer', 'cod']).default('bancard'),

@@ -621,6 +621,7 @@ function Checkout() {
   const depLabel = (d: string) => (d === 'Capital' ? 'Capital (Asunción)' : d)
   const covered = cities.filter((c) => !dep || c.department === dep)
   const addressText = useSaved ? `${saved.street} ${saved.houseNumber ?? ''}`.trim() : f.address
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.trim())
   const deliveryOk = f.method === 'pickup' || (quote?.covered && addressText.trim().length >= 5)
   const rec = useSaved ? { name: saved.recipientName, phone: saved.recipientPhone } : { name: f.other ? f.recName : null, phone: f.other ? f.recPhone : null }
 
@@ -630,7 +631,7 @@ function Checkout() {
   async function submit() {
     setBusy(true); setErr('')
     const body = {
-      customer: { name: f.name, phone: f.phone, email: f.email || null, ruc: f.ruc || null },
+      customer: { name: f.name, phone: f.phone, email: f.email.trim(), ruc: f.ruc || null },
       items: items.map((i) => ({ productId: i.id, qty: i.qty })),
       delivery: { method: f.method, cityId: f.method === 'delivery' ? Number(cityId) : null, zone: f.zone || null, address: addressText || null, reference: (useSaved ? saved.reference : f.reference) || null, neighborhood: (useSaved ? saved.neighborhood : f.neighborhood) || null },
       paymentMethod: f.pay, couponCode: coupon?.code ?? null, billing: f.billName || f.ruc ? { name: f.billName || null, ruc: f.ruc || null } : undefined,
@@ -654,7 +655,7 @@ function Checkout() {
         <div className="form">
           <label>Nombre y apellido<input value={f.name} onChange={set('name')} /></label>
           <label>Teléfono / WhatsApp<input value={f.phone} onChange={set('phone')} placeholder="+595…" /></label>
-          <label>Correo {profile ? '' : '(opcional)'}<input value={f.email} onChange={set('email')} /></label>
+          <label><span>Correo electrónico <span className="st-req" aria-hidden="true">*</span></span><input type="email" inputMode="email" autoComplete="email" required value={f.email} onChange={set('email')} placeholder="tu@correo.com" aria-invalid={!!f.email && !emailOk} /><small className="muted">Obligatorio: ahí te enviamos la factura electrónica.</small></label>
           <label>RUC o CI para la factura (opcional)<input value={f.ruc} onChange={set('ruc')} /></label>
           {f.ruc && <label>Nombre o razón social en la factura<input value={f.billName} onChange={set('billName')} /></label>}
         </div>
@@ -693,7 +694,8 @@ function Checkout() {
         <div className="st-line"><span>Envío</span><b>{f.method === 'delivery' && !quote ? 'Elegí tu ciudad' : quote?.free && f.method === 'delivery' ? 'Gratis' : gs(fee)}</b></div>
         <div className="st-line"><b>Total</b><b className="st-price">{gs(total - discount + fee)}</b></div>
         <p className="muted">{f.pay === 'transfer' ? 'Reservamos tu pedido por un tiempo para que hagas la transferencia y subas el comprobante.' : f.pay === 'cod' ? 'Pagás en efectivo cuando recibís tu pedido. Lo confirmamos antes de enviarlo.' : 'Reservamos tu stock mientras pagás. Al confirmarse el pago te avisamos por WhatsApp.'}</p>
-        <button className="primary" disabled={busy || f.name.length < 2 || f.phone.length < 6 || !deliveryOk} onClick={submit}>{busy ? 'Procesando…' : f.pay === 'bancard' ? 'Pagar ahora' : 'Confirmar pedido'}</button>
+        {!emailOk && <p className="st-warn">{f.email.trim() ? 'Revisá el correo: no parece válido.' : 'Falta tu correo electrónico: ahí te enviamos la factura.'}</p>}
+        <button className="primary" disabled={busy || f.name.length < 2 || f.phone.length < 6 || !deliveryOk || !emailOk} onClick={submit}>{busy ? 'Procesando…' : f.pay === 'bancard' ? 'Pagar ahora' : 'Confirmar pedido'}</button>
       </div>
     </div>
   )
