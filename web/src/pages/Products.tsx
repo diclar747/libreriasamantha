@@ -111,6 +111,7 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
           <div className="form fgrid">
             <Field label="Nombre *" span={2}><input value={f.name} onChange={set('name')} autoFocus placeholder="Como lo va a ver el cliente" /></Field>
             <Field label="Precio de venta (IVA incluido) *"><Money value={f.price} onChange={(n) => setF({ ...f, price: n })} /></Field>
+            <Field label="IVA en la factura *"><select value={f.tax_rate} onChange={(e) => setF({ ...f, tax_rate: Number(e.target.value) })}><option value={0}>Exenta (libros)</option><option value={5}>IVA 5%</option><option value={10}>IVA 10% (útiles, regalos, impresiones…)</option></select></Field>
             <Field label="Tipo"><select value={f.kind} onChange={set('kind')}><option value="product">Producto</option><option value="service">Servicio</option></select></Field>
             <Field label="Categoría" span={2}><input list="cats" value={f.category} onChange={set('category')} /></Field><datalist id="cats">{catList.map((c: string) => <option key={c} value={c} />)}</datalist>
             <Field label="Subcategoría" span={2}><input value={f.subcategory} onChange={set('subcategory')} list="subs" /></Field><datalist id="subs">{(facets.data?.subcategories ?? []).filter((s: any) => s.category === f.category).map((s: any) => <option key={s.v} value={s.v} />)}</datalist>
@@ -250,6 +251,23 @@ export default function Products() {
   const [adj, setAdj] = useState<any>(null)
   const [scan, setScan] = useState(false)
   const [sel, setSel] = useState<number[]>([])
+  const [bulkTax, setBulkTax] = useState<number | null>(null)
+  const [bulkAll, setBulkAll] = useState(false) // aplicar a TODOS los productos del filtro, no solo a los de esta página
+  async function applyBulkTax() {
+    try {
+      let ids = sel
+      if (bulkAll) {
+        ids = []
+        for (let pg = 1; pg <= 20; pg++) {
+          const r = await api('/products?' + qs({ ...f, q, page: pg, pageSize: 100 }))
+          ids.push(...r.items.map((p: any) => p.id)); if (pg >= r.pages) break
+        }
+      }
+      const r = await api('/products/bulk-tax', { body: { ids, tax_rate: bulkTax } })
+      toast(`IVA actualizado en ${r.changed} producto${r.changed === 1 ? '' : 's'}${r.unchanged ? ` (${r.unchanged} ya lo tenían)` : ''}`)
+      setBulkTax(null); setBulkAll(false); setSel([]); reloadAll()
+    } catch (e: any) { toast(e.message, true) }
+  }
   const [importing, setImporting] = useState(false)
   const items: any[] = data.data?.items ?? []
   const showCost = items[0] ? 'cost' in items[0] : false
@@ -284,6 +302,7 @@ export default function Products() {
             <label className="btn" style={{ cursor: 'pointer' }}>{importing ? 'Importando…' : 'Importar CSV'}<input type="file" accept=".csv,text/csv" hidden onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} /></label>
             <button onClick={template}>Plantilla</button>
             <button disabled={!sel.length} onClick={() => openAuthed(`/products/labels?ids=${sel.join(',')}&copies=1`).catch((e) => toast(e.message, true))}>Etiquetas ({sel.length})</button>
+            <button disabled={!sel.length} onClick={() => setBulkTax(0)} title="Cambiar el IVA de los productos marcados">Cambiar IVA ({sel.length})</button>
             <button className="primary" onClick={() => setEditing({ id: null })}>Nuevo producto</button></>}
         </div>
       </div>
@@ -300,6 +319,7 @@ export default function Products() {
           <Field label="Marca"><select value={f.brand} onChange={set('brand')}><option value="">Todas</option>{(facets.data?.brands ?? []).map((c: string) => <option key={c}>{c}</option>)}</select></Field>
           <Field label="Existencias"><select value={f.stock} onChange={set('stock')}><option value="">Todas</option>{Object.entries(STOCK_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
           <Field label="Estado"><select value={f.status} onChange={set('status')}><option value="active">Activos</option><option value="inactive">Inactivos</option><option value="all">Todos</option></select></Field>
+          <Field label="IVA"><select value={f.taxRate ?? ''} onChange={set('taxRate')}><option value="">Todos</option><option value="0">Exenta</option><option value="5">5%</option><option value="10">10%</option></select></Field>
           <Field label="Oferta"><select value={f.offer} onChange={set('offer')}><option value="">Todos</option><option value="1">En oferta</option></select></Field>
           <Field label="Tienda"><select value={f.online} onChange={set('online')}><option value="">Todos</option><option value="1">Visibles</option><option value="0">Ocultos</option></select></Field>
           <Field label="Proveedor"><select value={f.supplierId} onChange={set('supplierId')}><option value="">Todos</option>{(suppliers.data ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
@@ -316,7 +336,7 @@ export default function Products() {
               {staff && <td><input type="checkbox" style={{ width: 'auto' }} checked={sel.includes(p.id)} onChange={(e) => setSel(e.target.checked ? [...sel, p.id] : sel.filter((x) => x !== p.id))} /></td>}
               <td>{p.image_url ? <img className="thumb" src={p.image_url.replace('s=md', 's=thumb')} alt="" loading="lazy" /> : <div className="thumb">{p.name.slice(0, 1)}</div>}</td>
               <td><button className="link" onClick={() => staff && setEditing({ id: p.id })}>{p.name}</button><div className="muted">{p.code}{p.barcode ? ' · ' + p.barcode : ''}{p.brand ? ' · ' + p.brand : ''}{!p.active ? ' · inactivo' : ''}{!p.online_visible ? ' · oculto en tienda' : ''}</div></td>
-              <td>{p.category}{p.subcategory ? <div className="muted">{p.subcategory}</div> : null}</td>
+              <td>{p.category}{p.subcategory ? <div className="muted">{p.subcategory}</div> : null}<div><span className={'pill ' + (Number(p.tax_rate) === 0 ? 'ok' : '')} title="IVA en la factura">{Number(p.tax_rate) === 0 ? 'Exenta' : `IVA ${p.tax_rate}%`}</span></div></td>
               {showCost && <td className="num">{gs(p.cost)}</td>}
               <td className="num">{p.on_offer ? <><s className="muted">{gs(p.price)}</s><br /><b>{gs(p.sell_price)}</b> <span className="pill ok">{p.offer_label_now}</span></> : gs(p.price)}</td>
               {showCost && <td className="num">{p.margin == null ? '—' : <span className={'pill ' + (p.margin < 10 ? 'bad' : p.margin < 25 ? 'warn' : 'ok')}>{p.margin}%</span>}</td>}
@@ -332,6 +352,11 @@ export default function Products() {
       </div>
 
       {editing && <ProductForm id={editing.id} canCost={showCost || staff} canPrice={staff} onClose={() => { setEditing(null); if (sp.get('open')) setSp({}) }} onSaved={() => { setEditing(null); reloadAll() }} />}
+      {bulkTax !== null && <Modal title={`Cambiar IVA de ${bulkAll ? data.data.total : sel.length} producto${!bulkAll && sel.length === 1 ? '' : 's'}`} onClose={() => { setBulkTax(null); setBulkAll(false) }} footer={<><button onClick={() => { setBulkTax(null); setBulkAll(false) }}>Cancelar</button><button className="primary" onClick={applyBulkTax}>Aplicar a {bulkAll ? data.data.total : sel.length}</button></>}>
+        {sel.length === items.length && (data.data?.total ?? 0) > items.length && <label className="inline warnbox" style={{ padding: 8 }}><input type="checkbox" style={{ width: 'auto' }} checked={bulkAll} onChange={(e) => setBulkAll(e.target.checked)} /> Aplicar a <b>&nbsp;todos los {data.data.total}&nbsp;</b> productos de este filtro (no solo los {items.length} de esta página)</label>}
+        <div className="form"><Field label="IVA en la factura" span={2}><select autoFocus value={bulkTax} onChange={(e) => setBulkTax(Number(e.target.value))}><option value={0}>Exenta (libros, Biblias)</option><option value={5}>IVA 5%</option><option value={10}>IVA 10% (útiles, mochilas, regalos, impresiones)</option></select></Field></div>
+        <p className="muted">El precio de venta no cambia; solo cómo se declara en la factura electrónica de las próximas ventas. Las facturas ya emitidas no se modifican. Queda registrado en el historial de cada producto.</p>
+        {!bulkAll && <p className="muted" style={{ maxHeight: 140, overflow: 'auto' }}>{items.filter((p) => sel.includes(p.id)).map((p) => p.name).join(' · ')}</p>}</Modal>}
       {adj && <Modal title={`Ajustar stock de ${adj.name}`} onClose={() => setAdj(null)} footer={<><button onClick={() => setAdj(null)}>Cancelar</button><button className="primary" disabled={!Number(adj.delta) || adj.reason.length < 3} onClick={adjust}>Aplicar</button></>}>
         <div className="form"><Field label="Cantidad (+ entra / − sale)"><NumInput autoFocus value={adj.delta} onChange={(e) => setAdj({ ...adj, delta: e.target.value })} /></Field>
           <Field label="Motivo"><input value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} placeholder="Inventario físico, dañado…" /></Field></div>

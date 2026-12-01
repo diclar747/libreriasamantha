@@ -6,7 +6,7 @@ import QRCode from 'qrcode'
 import { Scanner, useKeyboardScanner } from '../components/Scanner'
 import { Field, Modal, Money, NumInput } from '../ui'
 
-interface Line { id: number; name: string; price: number; qty: number; discount: number; available: number | null; service: boolean; image_url?: string | null; list?: number; promo?: string | null; reason?: string }
+interface Line { id: number; name: string; price: number; qty: number; discount: number; available: number | null; service: boolean; image_url?: string | null; list?: number; promo?: string | null; reason?: string; taxRate?: number; productTax?: number }
 const METHODS: { key: string; label: string; icon: IconName; detail: string }[] = [
   { key: 'cash', label: 'Efectivo', icon: 'wallet', detail: 'Billetes y monedas' },
   { key: 'card', label: 'Tarjeta', icon: 'card', detail: 'Débito o crédito' },
@@ -15,6 +15,29 @@ const METHODS: { key: string; label: string; icon: IconName; detail: string }[] 
 ]
 const uid = () => (typeof globalThis.crypto?.randomUUID === 'function' ? crypto.randomUUID() : `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`)
 const productIcon = (name: string, service: boolean): IconName => service ? 'print' : /libro|biblia|quijote|lectura/i.test(name) ? 'book' : 'box'
+
+// IVA de cada línea: libros = exenta (0); útiles, mochilas, impresiones = 10%.
+const TAX_LABEL: Record<number, string> = { 0: 'Exenta', 5: 'IVA 5%', 10: 'IVA 10%' }
+// Desglose como en la factura: el descuento general se reparte proporcional entre las líneas.
+function taxBreakdown(lines: { total: number; rate: number }[], discount: number) {
+  const subtotal = lines.reduce((s, l) => s + l.total, 0)
+  const out = { exempt: 0, g10: 0, iva10: 0, g5: 0, iva5: 0 }
+  let rest = discount
+  lines.forEach((l, i) => {
+    const share = i === lines.length - 1 ? rest : Math.round((discount * l.total) / (subtotal || 1)); rest -= share
+    const net = l.total - share
+    if (l.rate === 10) { out.g10 += net; out.iva10 += Math.round(net / 11) } else if (l.rate === 5) { out.g5 += net; out.iva5 += Math.round(net / 21) } else out.exempt += net
+  })
+  return out
+}
+function TaxSummary({ t }: { t: ReturnType<typeof taxBreakdown> }) {
+  return <div className="pos-tax-sum" aria-label="Desglose de IVA">
+    {t.exempt > 0 && <div><span>Exentas</span><b>{gs(t.exempt)}</b></div>}
+    {t.g5 > 0 && <div><span>Gravadas 5% <small>(IVA {gs(t.iva5)})</small></span><b>{gs(t.g5)}</b></div>}
+    {t.g10 > 0 && <div><span>Gravadas 10% <small>(IVA {gs(t.iva10)})</small></span><b>{gs(t.g10)}</b></div>}
+    <div className="pos-tax-total"><span>Total IVA</span><b>{gs(t.iva5 + t.iva10)}</b></div>
+  </div>
+}
 
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim())
 
@@ -81,6 +104,8 @@ export default function Pos() {
 
   const subtotal = useMemo(() => cart.reduce((s, l) => s + l.price * l.qty - l.discount, 0), [cart])
   const total = Math.max(0, subtotal - globalDisc)
+  const taxes = useMemo(() => taxBreakdown(cart.map((l) => ({ total: l.price * l.qty - l.discount, rate: l.taxRate ?? 10 })), Math.min(globalDisc, subtotal)), [cart, globalDisc, subtotal])
+  const canEditProducts = ['owner', 'admin'].includes(user?.role ?? '')
   const tendered = Object.values(pays).reduce((s, v) => s + (Number(v) || 0), 0)
   const due = Math.max(0, total - Number(wo?.deposit ?? 0))
   const diff = tendered - due
@@ -106,7 +131,7 @@ export default function Pos() {
       const i = c.findIndex((l) => l.id === p.id)
       // Se puede sumar aunque supere el stock: si el producto no tiene existencias se vende igual y el stock queda en negativo.
       if (i >= 0) return c.map((l, j) => j === i ? { ...l, qty: l.qty + 1 } : l)
-      return [...c, { id: p.id, name: p.name, price: Number(p.sell_price ?? p.price), qty: 1, discount: 0, available: p.available ?? null, service: p.kind === 'service', image_url: p.image_url, list: Number(p.price), promo: p.on_offer ? p.offer_label_now : null }]
+      return [...c, { id: p.id, name: p.name, price: Number(p.sell_price ?? p.price), qty: 1, discount: 0, available: p.available ?? null, service: p.kind === 'service', image_url: p.image_url, list: Number(p.price), promo: p.on_offer ? p.offer_label_now : null, taxRate: Number(p.tax_rate ?? 10), productTax: Number(p.tax_rate ?? 10) }]
     })
   }
   function changeQty(id: number, by: number) {
@@ -166,7 +191,7 @@ export default function Pos() {
 
   async function loadWorkOrder(w: any) {
     const [svc] = await api('/products?q=IMP-SERV')
-    setWo(w); setCart([{ id: svc.id, name: `${w.number} · ${w.description}`, price: Number(w.price), qty: 1, discount: 0, available: 1, service: true }])
+    setWo(w); setCart([{ id: svc.id, name: `${w.number} · ${w.description}`, price: Number(w.price), qty: 1, discount: 0, available: 1, service: true, taxRate: Number(svc.tax_rate ?? 10), productTax: Number(svc.tax_rate ?? 10) }])
   }
   const reset = () => { setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setAutoCash(true); setCustomerId(''); setOnCredit(false); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); setDocAddress(''); setSaleEmail(''); saleKey.current = uid(); input.current?.focus() }
 
@@ -179,7 +204,7 @@ export default function Pos() {
       const s = await api('/sales', {
         body: {
           customerId: customerId ? Number(customerId) : null, onCredit, workOrderId: wo?.id,
-          items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: saleKey.current, allowNoStock: true, email: saleEmail.trim(),
+          items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount, ...(l.taxRate !== undefined ? { taxRate: l.taxRate } : {}) })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: saleKey.current, allowNoStock: true, email: saleEmail.trim(),
         },
       })
       let heldCleanupFailed = false
@@ -206,6 +231,24 @@ export default function Pos() {
   async function resume(h: any) {
     if (cart.length) { toast('Terminá o cancelá la venta actual antes de retomar otra', true); return }
     setCart(h.cart); setActiveHeldId(h.id); setPays({}); setAutoCash(true); setOnCredit(false)
+    // Ventas guardadas antes de que el carrito llevara el IVA: se completa con el del producto.
+    const missing = (h.cart as Line[]).filter((l) => l.taxRate === undefined)
+    if (missing.length) {
+      const got = await Promise.all(missing.map((l) => api('/products/' + l.id).catch(() => null)))
+      const rate = new Map(got.filter(Boolean).map((p: any) => [p.id, Number(p.tax_rate)]))
+      setCart((c) => c.map((l) => (l.taxRate === undefined && rate.has(l.id) ? { ...l, taxRate: rate.get(l.id), productTax: rate.get(l.id) } : l)))
+    }
+  }
+  // Cambia el IVA de una línea solo para esta venta.
+  const setLineTax = (id: number, rate: number) => setCart((c) => c.map((l) => (l.id === id ? { ...l, taxRate: rate } : l)))
+  // Guarda el IVA elegido en el producto, para las próximas ventas (solo administración).
+  async function saveTaxToProduct(line: Line) {
+    try {
+      await api('/products/' + line.id, { method: 'PUT', body: { tax_rate: line.taxRate } })
+      setCart((c) => c.map((l) => (l.id === line.id ? { ...l, productTax: line.taxRate } : l)))
+      setResults((r) => r.map((p) => (p.id === line.id ? { ...p, tax_rate: line.taxRate } : p)))
+      toast(`${line.name}: ahora es ${TAX_LABEL[line.taxRate ?? 10]} en el producto`)
+    } catch (e: any) { toast(e.message, true) }
   }
   function removeLine(id: number) {
     if (wo && cart.some((line) => line.id === id)) { reset(); return }
@@ -301,7 +344,15 @@ export default function Pos() {
             {cart.map((line) => (
               <div className="pos-cart-line" key={line.id}>
                 <span className="pos-cart-thumb">{line.image_url ? <img src={line.image_url} alt="" /> : <Icon name={productIcon(line.name, line.service)} size={21} />}</span>
-                <div className="pos-line-main"><b>{line.name}</b><small>{gs(line.price)} por unidad{!line.service && line.available !== null && line.available <= 0 && <span className="pill bad" style={{ marginLeft: 6 }}>sin stock</span>}{line.promo && <span className="pill ok" style={{ marginLeft: 6 }}>{line.promo}</span>}{line.discount > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>desc. {gs(line.discount)}</span>}</small><div className="pos-stepper"><button onClick={() => changeQty(line.id, -1)} disabled={!!wo} aria-label={`Restar una unidad de ${line.name}`}><Icon name="minus" size={14} /></button><span aria-label={`${line.qty} unidades`}>{line.qty}</span><button onClick={() => changeQty(line.id, 1)} disabled={!!wo} aria-label={`Sumar una unidad de ${line.name}`}><Icon name="plus" size={14} /></button></div></div>
+                <div className="pos-line-main"><b>{line.name}</b><small>{gs(line.price)} por unidad{!line.service && line.available !== null && line.available <= 0 && <span className="pill bad" style={{ marginLeft: 6 }}>sin stock</span>}{line.promo && <span className="pill ok" style={{ marginLeft: 6 }}>{line.promo}</span>}{line.discount > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>desc. {gs(line.discount)}</span>}</small>
+                  {line.taxRate !== undefined && <div className="pos-line-tax">
+                    <select className={'pos-tax-select tax-' + line.taxRate} value={line.taxRate} onChange={(e) => setLineTax(line.id, Number(e.target.value))} aria-label={`IVA de ${line.name}`} title="IVA de este producto en la factura">
+                      <option value={0}>Exenta</option><option value={5}>IVA 5%</option><option value={10}>IVA 10%</option>
+                    </select>
+                    {line.taxRate !== line.productTax && <>{canEditProducts
+                      ? <button type="button" className="link small" onClick={() => saveTaxToProduct(line)}>Guardar en el producto</button>
+                      : <small className="muted">solo en esta venta</small>}</>}
+                  </div>}<div className="pos-stepper"><button onClick={() => changeQty(line.id, -1)} disabled={!!wo} aria-label={`Restar una unidad de ${line.name}`}><Icon name="minus" size={14} /></button><span aria-label={`${line.qty} unidades`}>{line.qty}</span><button onClick={() => changeQty(line.id, 1)} disabled={!!wo} aria-label={`Sumar una unidad de ${line.name}`}><Icon name="plus" size={14} /></button></div></div>
                 <div className="pos-line-end"><strong>{gs(line.price * line.qty - line.discount)}</strong><button onClick={() => setDisc({ id: line.id, name: line.name, base: line.price * line.qty, kind: 'pct', value: line.discount ? Math.round((line.discount / (line.price * line.qty)) * 100) : 0, reason: line.reason ?? '' })} aria-label={`Descuento a ${line.name}`} title="Descuento" disabled={!!wo}>%</button><button onClick={() => removeLine(line.id)} aria-label={`Quitar ${line.name}`} title="Quitar producto"><Icon name="trash" size={15} /></button></div>
               </div>
             ))}
@@ -309,6 +360,7 @@ export default function Pos() {
           </div>
           {globalDisc > 0 && <div className="pos-deposit"><span>Descuento general</span><b>− {gs(globalDisc)}</b><span>{saleReason}</span><button className="small" onClick={() => { setGlobalDisc(0); setSaleReason('') }}>Quitar</button></div>}
           <div className="pos-cart-total"><span>{units} {units === 1 ? 'producto' : 'productos'}{cart.length > 0 && !wo && <button className="small" style={{ marginLeft: 8 }} onClick={() => setDisc({ id: 0, name: 'toda la venta', base: subtotal, kind: 'pct', value: 0, reason: saleReason })}>Descuento general</button>}</span><div><small>Total de la venta</small><strong>{gs(total)}</strong></div></div>
+          {cart.length > 0 && <TaxSummary t={taxes} />}
           {wo && Number(wo.deposit) > 0 && <div className="pos-deposit"><span>Anticipo ya cobrado</span><b>− {gs(wo.deposit)}</b><span>Saldo pendiente</span><b>{gs(due)}</b></div>}
           <div className="pos-payment">
             <div className="pos-payment-heading"><div><span className="pos-kicker">COBRO</span><h3>Forma de pago</h3></div><span>Podés combinar medios</span></div>
@@ -384,13 +436,14 @@ export default function Pos() {
         <div className="pos-review">
           <div className="pos-review-items">
             {cart.map((l) => <div className="pos-review-item" key={l.id}>
-              <div className="pos-review-name"><b>{l.name}</b><small>{l.qty} × {gs(l.price)}{l.discount ? ` · desc. −${gs(l.discount)}` : ''}</small></div>
+              <div className="pos-review-name"><b>{l.name}</b><small>{l.qty} × {gs(l.price)}{l.discount ? ` · desc. −${gs(l.discount)}` : ''} · <span className={'pos-tax-tag tax-' + (l.taxRate ?? 10)}>{TAX_LABEL[l.taxRate ?? 10]}</span></small></div>
               <b className="pos-review-line">{gs(l.price * l.qty - l.discount)}</b>
             </div>)}
           </div>
           <div className="pos-review-sum">
             {globalDisc > 0 && <div><span>Descuento general</span><b>− {gs(globalDisc)}</b></div>}
             {wo && Number(wo.deposit) > 0 && <div><span>Anticipo ya cobrado</span><b>− {gs(wo.deposit)}</b></div>}
+            <div className="pos-review-taxes"><TaxSummary t={taxes} /></div>
             <div className="pos-review-total"><span>Total a cobrar</span><b>{gs(due)}</b></div>
             {METHODS.filter(({ key }) => key in pays && Number(pays[key]) > 0).map(({ key, label }) => <div key={key}><span>{label} recibido</span><b>{gs(Number(pays[key]))}</b></div>)}
             {change > 0 && <div><span>Vuelto en efectivo</span><b>{gs(change)}</b></div>}

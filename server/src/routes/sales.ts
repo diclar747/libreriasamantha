@@ -36,6 +36,8 @@ const saleBody = z.object({
     qty: z.number().int().positive(),
     unitPrice: z.number().int().min(0).optional(),
     discount: z.number().int().min(0).default(0),
+    // IVA de la línea elegido en el POS (0 = exenta). Si no viene, se usa el del producto.
+    taxRate: z.union([z.literal(0), z.literal(5), z.literal(10)]).optional(),
   })).min(1),
   discount: z.number().int().min(0).default(0),
   payments: z.array(paymentInput).default([]),
@@ -339,13 +341,14 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
         }
         if (p.kind === 'product') wanted.set(p.id, (wanted.get(p.id) ?? 0) + it.qty)
         const total = gross - it.discount
+        const rate: number = it.taxRate ?? Number(p.tax_rate)
         // Vender por debajo del costo (neto de IVA) solo con autorización.
-        const unitNet = (total - vatOf(total, p.tax_rate)) / it.qty
+        const unitNet = (total - vatOf(total, rate)) / it.qty
         if (p.kind === 'product' && unitNet < netCost(Number(p.cost), p.cost_includes_vat, p.tax_rate) && Number(p.cost) > 0 && !mayDiscount) {
           throw new HttpError(403, `"${p.name}" quedaría por debajo del costo: requiere autorización`)
         }
         subtotal += total
-        return { p, qty: it.qty, price, discount: it.discount, belowCost: p.kind === 'product' && Number(p.cost) > 0 && unitNet < netCost(Number(p.cost), p.cost_includes_vat, p.tax_rate), total, list: Number(p.price), promo: eff.onOffer && price === eff.price ? eff.label : null }
+        return { p, rate, qty: it.qty, price, discount: it.discount, belowCost: p.kind === 'product' && Number(p.cost) > 0 && unitNet < netCost(Number(p.cost), p.cost_includes_vat, p.tax_rate), total, list: Number(p.price), promo: eff.onOffer && price === eff.price ? eff.label : null }
       })
       for (const [pid, qty] of wanted) {
         const p = byId.get(pid)!
@@ -400,12 +403,15 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
       if (b.idempotencyKey) await tx.query('UPDATE sales SET idempotency_key = $2 WHERE id = $1', [s[0].id, b.idempotencyKey])
       const saleId = s[0].id as number
       if (invoiceEmail) await tx.query('UPDATE sales SET invoice_email = $2 WHERE id = $1', [saleId, invoiceEmail])
+      // IVA cambiado en el POS respecto del producto: queda auditado (es un dato fiscal).
+      const taxChanges = lines.filter((l) => l.rate !== Number(l.p.tax_rate)).map((l) => ({ productId: l.p.id, name: l.p.name, product: Number(l.p.tax_rate), sale: l.rate }))
+      if (taxChanges.length) await tx.query(`INSERT INTO audit_log (user_id, action, entity, entity_id, detail) VALUES ($1,'sale.tax_override','sale',$2,$3)`, [user.id, saleId, JSON.stringify(taxChanges)])
 
       for (const l of lines) {
         await tx.query(
           `INSERT INTO sale_items (sale_id, product_id, name, qty, unit_price, unit_cost, discount, tax_rate, total, list_price, promo_label, discount_kind)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-          [saleId, l.p.id, l.p.name, l.qty, l.price, netCost(Number(l.p.cost), l.p.cost_includes_vat, l.p.tax_rate), l.discount, l.p.tax_rate, l.total, l.list, l.promo, l.discount > 0 ? 'manual' : l.promo ? 'offer' : null])
+          [saleId, l.p.id, l.p.name, l.qty, l.price, netCost(Number(l.p.cost), l.p.cost_includes_vat, l.p.tax_rate), l.discount, l.rate, l.total, l.list, l.promo, l.discount > 0 ? 'manual' : l.promo ? 'offer' : null])
         if (l.discount > 0) await tx.query('UPDATE sale_items SET discount_pct = $2 WHERE sale_id = $1 AND product_id = $3', [saleId, Math.round((l.discount / (l.price * l.qty)) * 10000) / 100, l.p.id])
         if (l.p.kind === 'product') {
           await moveStock(tx, { productId: l.p.id, delta: -l.qty, type: 'sale', unitCost: Number(l.p.cost), refType: 'sale', refId: saleId, userId: user.id, allowNegative: b.allowNoStock })
@@ -423,7 +429,7 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
       if (wo) await tx.query(`UPDATE work_orders SET status = 'delivered', sale_id = $2 WHERE id = $1`, [wo.id, saleId])
       const taxes = await postSale(tx, {
         saleId, number, userId: user.id, payments, credit, total, discount: b.discount,
-        items: lines.map((l) => ({ total: l.total, tax_rate: l.p.tax_rate, qty: l.qty, cost: Number(l.p.cost), kind: l.p.kind })),
+        items: lines.map((l) => ({ total: l.total, tax_rate: l.rate, qty: l.qty, cost: Number(l.p.cost), kind: l.p.kind })),
       })
       let invoiceId: number | null = null
       if (invCfg.enabled) {

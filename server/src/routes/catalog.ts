@@ -233,6 +233,7 @@ function filtersSql(q: Record<string, string | undefined>, params: unknown[], al
   if (q.stock === 'out') where.push(`p.kind = 'product' AND p.stock - p.reserved <= 0`)
   if (q.stock === 'ok') where.push(`p.kind = 'product' AND p.stock - p.reserved > GREATEST(p.min_stock, 0)`)
   if (q.offer === '1') where.push(`p.offer_enabled AND (p.offer_start IS NULL OR p.offer_start <= local_date(now())) AND (p.offer_end IS NULL OR p.offer_end >= local_date(now()))`)
+  if (['0', '5', '10'].includes(String(q.taxRate ?? ''))) where.push(`p.tax_rate = ${add(Number(q.taxRate))}`)
   if (q.noImage === '1') where.push(`NOT EXISTS (SELECT 1 FROM product_images i WHERE i.product_id = p.id)`)
   if (allowCost && q.belowCost === '1') where.push(`p.cost > 0 AND p.price < p.cost`)
   return where
@@ -336,6 +337,19 @@ export function catalogRoutes(app: FastifyInstance, db: Db) {
     return reply.code(201).send(hideCost(req.user!.role, decorate(created)))
   })
 
+  // Cambiar el IVA de varios productos a la vez (p.ej. todos los libros → exenta). Queda en el historial de cada producto.
+  app.post('/products/bulk-tax', async (req) => {
+    requirePerm(req, 'products.write')
+    const b = z.object({ ids: z.array(z.number().int()).min(1).max(1000), tax_rate: z.union([z.literal(0), z.literal(5), z.literal(10)]) }).parse(req.body)
+    return withTx(db, async (tx) => {
+      const { rows } = await tx.query('SELECT id, tax_rate FROM products WHERE id = ANY($1) AND tax_rate <> $2 FOR UPDATE', [b.ids, b.tax_rate])
+      for (const r of rows) {
+        await tx.query('UPDATE products SET tax_rate = $2, updated_at = now() WHERE id = $1', [r.id, b.tax_rate])
+        await audit(tx, req.user!.id, 'product.update', r.id, { changes: { IVA: [r.tax_rate, b.tax_rate] }, bulk: true })
+      }
+      return { changed: rows.length, unchanged: b.ids.length - rows.length }
+    })
+  })
   app.put('/products/:id', async (req) => {
     requirePerm(req, 'products.write')
     const id = Number((req.params as any).id)
