@@ -23,11 +23,14 @@ export function Scanner({ onScan, continuous = false, onClose, cooldownMs = 1500
     let raf = 0
     let zxingControls: { stop: () => void } | null = null
     const emit = (code: string, format: string) => {
+      if (stopped) return
       const now = Date.now()
       // La misma lectura repetida por la cámara no se cuenta dos veces seguidas.
       if (code === last.current.code && now - last.current.at < cooldownMs) { last.current.at = now; return }
       last.current = { code, at: now }
       if (navigator.vibrate) navigator.vibrate(60)
+      // Lectura única: se corta el bucle ya mismo (no sumar el mismo producto dos veces mientras se cierra la ventana).
+      if (!continuous) { stopped = true; zxingControls?.stop() }
       cb.current({ code, format })
       if (!continuous) onClose?.()
     }
@@ -38,15 +41,17 @@ export function Scanner({ onScan, continuous = false, onClose, cooldownMs = 1500
       } catch (e: any) {
         setError(e.name === 'NotAllowedError' ? 'Permitís la cámara en el navegador para poder escanear.' : e.name === 'NotFoundError' ? 'No se encontró una cámara en este dispositivo.' : 'No se pudo abrir la cámara: ' + e.message); return
       }
-      if (stopped) { stream.getTracks().forEach((t) => t.stop()); return }
-      const v = video.current!
+      if (stopped || !video.current) { stream.getTracks().forEach((t) => t.stop()); return }
+      const v = video.current
       v.srcObject = stream; v.setAttribute('playsinline', 'true'); await v.play().catch(() => {})
+      if (stopped) return
       navigator.mediaDevices.enumerateDevices().then((d) => setCameras(d.filter((x) => x.kind === 'videoinput'))).catch(() => {})
       const track = stream.getVideoTracks()[0]
       setCanTorch(!!(track.getCapabilities?.() as any)?.torch)
       const BD = (window as any).BarcodeDetector
       if (BD) {
         const supported: string[] = await BD.getSupportedFormats?.().catch(() => FORMATS) ?? FORMATS
+        if (stopped) return
         const det = new BD({ formats: FORMATS.filter((f) => supported.includes(f)) })
         const tick = async () => {
           if (stopped) return
@@ -56,12 +61,23 @@ export function Scanner({ onScan, continuous = false, onClose, cooldownMs = 1500
         tick()
       } else {
         const { BrowserMultiFormatReader } = await import('@zxing/browser')
-        const reader = new BrowserMultiFormatReader(undefined, { delayBetweenScanAttempts: 120 })
-        zxingControls = await reader.decodeFromVideoElement(v, (result) => { if (result) emit(result.getText(), String(result.getBarcodeFormat())) })
+        if (stopped) return
+        // ZXing decodifica en el hilo principal: cada intento ocupa el celular. Si la cámara se cerró mientras arrancaba,
+        // el bucle seguía vivo en segundo plano y el teléfono se iba poniendo lento hasta salir de la app. Ahora cada
+        // vuelta verifica si el lector sigue abierto y, si no, se detiene sola.
+        const reader = new BrowserMultiFormatReader(undefined, { delayBetweenScanAttempts: 200 })
+        const controls = await reader.decodeFromVideoElement(v, (result, _err, ctl) => {
+          if (stopped) { ctl.stop(); return }
+          if (result) emit(result.getText(), String(result.getBarcodeFormat()))
+        })
+        if (stopped) controls.stop(); else zxingControls = controls
       }
     }
     start()
-    return () => { stopped = true; clearTimeout(raf); zxingControls?.stop(); stream?.getTracks().forEach((t) => t.stop()) }
+    return () => {
+      stopped = true; clearTimeout(raf); zxingControls?.stop(); stream?.getTracks().forEach((t) => t.stop())
+      if (video.current) video.current.srcObject = null // libera la cámara también en iPhone
+    }
   }, [deviceId, continuous])
 
   const toggleTorch = async () => {

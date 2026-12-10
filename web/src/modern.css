@@ -493,3 +493,20 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .pos-tax-sum .pos-tax-total { border-top: 1px dashed var(--line, rgba(0,0,0,.12)); padding-top: 3px; margin-top: 2px; }
 .pos-review-taxes .pos-tax-sum { margin: 4px 0; }
 @media (max-width: 950px) { .pos-tax-select { min-height: 34px; font-size: 14px; } }
+
+/* Comprobante de la venta: ticket (directo, sin datos) o factura electrónica */
+.pos-receipt { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.pos-receipt button { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 58px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left; }
+.pos-receipt button span { display: grid; min-width: 0; }
+.pos-receipt button b { font-size: 13px; }
+.pos-receipt button small { color: var(--muted); font-size: 11px; font-weight: 500; }
+.pos-receipt button.selected { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-text); box-shadow: 0 0 0 1px var(--brand) inset; }
+.pos-invoice-email small { font-weight: 500; }
+.pos-more { width: 100%; min-height: 46px; margin-top: 10px; }
+button.pos-bar { border: 0; font: inherit; text-align: left; cursor: pointer; }
+@media (max-width: 950px) {
+  .pos-receipt button { min-height: 60px; }
+  /* El botón Cobrar y Suspender quedan siempre por encima de la barra inferior y de la barra del carrito */
+  .pos-secondary-actions { padding-bottom: 18px; }
+  .main:has(.pos-modern) { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+}

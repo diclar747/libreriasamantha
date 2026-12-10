@@ -5,14 +5,31 @@ export interface User { id: number; username: string; name: string; role: string
 const TOKEN_KEY = 'samantha.token'
 const USER_KEY = 'samantha.user'
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+// Error de red: el pedido no llegó o la respuesta no volvió (señal débil en el celular, wifi que se corta, servidor caído).
+export class NetworkError extends Error { readonly network = true }
+
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
   const token = localStorage.getItem(TOKEN_KEY)
-  const res = await fetch('/api' + path, {
-    method: opts.method ?? (opts.body ? 'POST' : 'GET'),
-    headers: { ...(opts.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  })
-  const data = await res.json().catch(() => ({}))
+  // Ningún pedido queda colgado para siempre: en el celular una conexión que se corta deja el fetch esperando sin fin
+  // y la pantalla quedaba en «Procesando…» hasta cerrar la app.
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 60_000)
+  let res: Response
+  try {
+    res = await fetch('/api' + path, {
+      method: opts.method ?? (opts.body ? 'POST' : 'GET'),
+      headers: { ...(opts.body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal,
+    })
+  } catch {
+    clearTimeout(timer)
+    throw new NetworkError(ctrl.signal.aborted ? 'El servidor no respondió a tiempo. Revisá la conexión.' : 'Sin conexión con el servidor. Revisá el internet.')
+  }
+  const data = await res.json().catch(() => {
+    if (ctrl.signal.aborted) throw new NetworkError('El servidor no respondió a tiempo. Revisá la conexión.')
+    return {}
+  }).finally(() => clearTimeout(timer))
   if (res.status === 401 && token) { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); location.reload() }
   if (!res.ok) throw new Error(data.error ?? `Error ${res.status}`)
   return data

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, gs, openKude, useApp } from '../api'
+import { api, gs, NetworkError, openKude, useApp } from '../api'
 import { Icon, type IconName } from '../components/Icons'
 import QRCode from 'qrcode'
 import { Scanner, useKeyboardScanner } from '../components/Scanner'
@@ -40,6 +40,27 @@ function TaxSummary({ t }: { t: ReturnType<typeof taxBreakdown> }) {
 }
 
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim())
+// Celular/tablet: no se abre el teclado solo (después de cada venta saltaba el teclado y movía toda la pantalla).
+const isTouch = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+// En el celular se dibujan menos productos de una vez (200 fichas con foto ponen lento a un teléfono sencillo).
+const PHONE_TILES = 40
+const esc = (v: unknown) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+
+// Ticket simple de la venta (no es factura): 80 mm, se abre listo para imprimir.
+function printTicket(sale: any, shop: any) {
+  const w = window.open('', '_blank')
+  if (!w) throw new Error('El navegador bloqueó la ventana. Permití las ventanas emergentes para imprimir.')
+  const when = new Date(sale.created_at ?? Date.now()).toLocaleString('es-PY', { dateStyle: 'short', timeStyle: 'short' })
+  const lines = (sale.lines ?? []).map((l: any) => `<tr><td colspan="2">${esc(l.name)}</td></tr><tr><td>${l.qty} × ${esc(gs(l.price))}${l.discount ? ` <small>(−${esc(gs(l.discount))})</small>` : ''}</td><td class="n">${esc(gs(l.price * l.qty - l.discount))}</td></tr>`).join('')
+  const pays = (sale.pays ?? []).map((p: any) => `<tr><td>${esc(p.label)}</td><td class="n">${esc(gs(p.amount))}</td></tr>`).join('')
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ticket ${esc(sale.number)}</title>
+<style>@page{size:80mm auto;margin:3mm}body{font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;width:72mm;margin:0 auto;color:#000}h1{font-size:16px;text-align:center;margin:4px 0}p{margin:2px 0;text-align:center}table{width:100%;border-collapse:collapse}td{padding:1px 0;vertical-align:top}.n{text-align:right;white-space:nowrap}.t td{border-top:1px dashed #000;padding-top:4px;font-weight:700;font-size:15px}hr{border:0;border-top:1px dashed #000;margin:6px 0}small{font-size:11px}</style></head>
+<body><h1>${esc(shop?.name ?? 'Ticket')}</h1>${shop?.address ? `<p>${esc(shop.address)}</p>` : ''}${shop?.whatsapp ? `<p>${esc(shop.whatsapp)}</p>` : ''}<hr>
+<p>Venta ${esc(sale.number)} · ${esc(when)}</p><hr><table>${lines}${Number(sale.discount) > 0 ? `<tr><td>Descuento</td><td class="n">−${esc(gs(sale.discount))}</td></tr>` : ''}<tr class="t"><td>TOTAL</td><td class="n">${esc(gs(sale.total))}</td></tr>${pays}${Number(sale.change_given) > 0 ? `<tr><td>Vuelto</td><td class="n">${esc(gs(sale.change_given))}</td></tr>` : ''}${Number(sale.credit_amount) > 0 ? `<tr><td>A crédito</td><td class="n">${esc(gs(sale.credit_amount))}</td></tr>` : ''}</table><hr>
+<p><small>Comprobante interno, no válido como factura.</small></p><p>¡Gracias por su compra!</p>
+<script>window.onload=function(){setTimeout(function(){window.print()},300)}</script></body></html>`)
+  w.document.close()
+}
 
 export default function Pos() {
   const { toast, user } = useApp()
@@ -58,6 +79,12 @@ export default function Pos() {
   const [docEmail, setDocEmail] = useState('')
   // Correo al que se envía la factura electrónica de esta venta: OBLIGATORIO (sin correo no se cobra).
   const [saleEmail, setSaleEmail] = useState('')
+  // Comprobante: 'ticket' = venta directa sin factura (no pide correo ni datos); 'invoice' = factura electrónica.
+  const [receipt, setReceipt] = useState<'ticket' | 'invoice'>('ticket')
+  const [posCfg, setPosCfg] = useState<{ invoicing: boolean; emailRequired: boolean }>({ invoicing: true, emailRequired: true })
+  const [shop, setShop] = useState<any>(null)
+  const [tileLimit, setTileLimit] = useState(PHONE_TILES)
+  const [cartInView, setCartInView] = useState(false)
   const [docBusy, setDocBusy] = useState(false)
   const [onCredit, setOnCredit] = useState(false)
   const [cashOpen, setCashOpen] = useState<boolean | null>(null)
@@ -87,8 +114,19 @@ export default function Pos() {
     api('/customers').then(setCustomers).catch(() => {})
     loadHeld()
     api('/workorders?status=ready').then(setReady).catch(() => {})
+    api('/pos/config').then(setPosCfg).catch(() => {})
+    api('/shop/info').then(setShop).catch(() => {})
   }, [])
+  // La barra flotante «Ver carrito» se oculta cuando el carrito ya está en pantalla: tapaba el botón Cobrar
+  // y al tocarlo se iba arriba del carrito en vez de cobrar.
   useEffect(() => {
+    const el = document.getElementById('cart')
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(([e]) => setCartInView(e.isIntersecting), { threshold: 0.05 })
+    io.observe(el); return () => io.disconnect()
+  }, [cashOpen])
+  useEffect(() => {
+    setTileLimit(PHONE_TILES)
     const t = setTimeout(() => api('/products?q=' + encodeURIComponent(q)).then(setResults).catch(() => {}), 200)
     return () => clearTimeout(t)
   }, [q])
@@ -120,10 +158,13 @@ export default function Pos() {
   // Se escribió un RUC/CI pero no se aplicó a la venta (no se tocó Buscar o «Usar para la factura»): la factura saldría sin nombre.
   const pendingDoc = docLookup.replace(/\D/g, '').length >= 5 && docResult?.source !== 'addemail'
   const emailOk = isEmail(saleEmail)
-  // Al elegir un cliente se trae su correo guardado (el cajero lo puede cambiar para esta venta).
-  useEffect(() => { setSaleEmail(selectedCustomer?.email ?? '') }, [customerId])
+  const invoice = posCfg.invoicing && receipt === 'invoice'
+  // Correo: solo para la factura electrónica (OñeTema la envía por correo). Con ticket no se pide nada.
+  const emailMissing = invoice && (posCfg.emailRequired ? !emailOk : !!saleEmail.trim() && !emailOk)
+  // Al elegir un cliente se trae su correo guardado (el cajero lo puede cambiar para esta venta) y se pasa a factura.
+  useEffect(() => { setSaleEmail(selectedCustomer?.email ?? ''); if (customerId) setReceipt('invoice') }, [customerId])
   useEffect(() => { if (autoCash) setPays(cart.length && due > 0 ? { cash: String(due) } : {}) }, [autoCash, due, cart.length])
-  const canCharge = cart.length > 0 && !busy && !invalidOverpayment && (diff >= 0 || onCredit) && !needsCustomer && !creditExceedsLimit && emailOk
+  const canCharge = cart.length > 0 && !busy && !invalidOverpayment && (diff >= 0 || onCredit) && !needsCustomer && !creditExceedsLimit && !emailMissing
 
   function add(p: any) {
     if (wo) { toast('Terminá el cobro de la impresión antes de agregar otros productos', true); return }
@@ -193,7 +234,7 @@ export default function Pos() {
     const [svc] = await api('/products?q=IMP-SERV')
     setWo(w); setCart([{ id: svc.id, name: `${w.number} · ${w.description}`, price: Number(w.price), qty: 1, discount: 0, available: 1, service: true, taxRate: Number(svc.tax_rate ?? 10), productTax: Number(svc.tax_rate ?? 10) }])
   }
-  const reset = () => { setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setAutoCash(true); setCustomerId(''); setOnCredit(false); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); setDocAddress(''); setSaleEmail(''); saleKey.current = uid(); input.current?.focus() }
+  const reset = () => { setReceipt('ticket'); setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setAutoCash(true); setCustomerId(''); setOnCredit(false); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); setDocAddress(''); setSaleEmail(''); saleKey.current = uid(); if (!isTouch()) input.current?.focus() }
 
   async function charge() {
     if (!canCharge) return
@@ -201,21 +242,33 @@ export default function Pos() {
     setBusy(true)
     try {
       const payments = Object.entries(pays).filter(([, v]) => Number(v) > 0).map(([method, v]) => ({ method, amount: Number(v) }))
-      const s = await api('/sales', {
-        body: {
-          customerId: customerId ? Number(customerId) : null, onCredit, workOrderId: wo?.id,
-          items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount, ...(l.taxRate !== undefined ? { taxRate: l.taxRate } : {}) })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: saleKey.current, allowNoStock: true, email: saleEmail.trim(),
-        },
-      })
+      const body = {
+        customerId: customerId ? Number(customerId) : null, onCredit, workOrderId: wo?.id,
+        items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount, ...(l.taxRate !== undefined ? { taxRate: l.taxRate } : {}) })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: saleKey.current, allowNoStock: true,
+        receipt: invoice ? 'invoice' : 'ticket', email: invoice ? saleEmail.trim() : '',
+      }
+      // Si la señal se corta, se reintenta con la misma clave: el servidor devuelve la venta ya registrada y nunca la duplica.
+      let s: any
+      for (let attempt = 1; ; attempt++) {
+        try { s = await api('/sales', { body, timeoutMs: 45_000 }); break } catch (e) {
+          if (!(e instanceof NetworkError) || attempt >= 3) throw e
+          toast('Conexión lenta: reintentando el cobro…', true)
+          await new Promise((ok) => setTimeout(ok, 1500 * attempt))
+        }
+      }
+      const snapshot = { lines: cart.map((l) => ({ name: l.name, qty: l.qty, price: l.price, discount: l.discount })), pays: METHODS.filter(({ key }) => Number(pays[key]) > 0).map(({ key, label }) => ({ label, amount: Number(pays[key]) })) }
       let heldCleanupFailed = false
       if (activeHeldId) await api('/held/' + activeHeldId, { method: 'DELETE' }).catch(() => { heldCleanupFailed = true })
-      setLast(s); reset(); loadHeld()
+      setLast({ ...s, ...snapshot }); reset(); loadHeld()
       document.querySelector('.pos-cart')?.scrollTo({ top: 0 }) // el carrito vuelve arriba para la próxima venta
+      if (isTouch()) window.scrollTo({ top: 0, behavior: 'smooth' }) // en el celular: arriba, a la última venta y al buscador
       toast(heldCleanupFailed ? `Venta ${s.number} registrada; revisá la lista de suspendidas` : `Venta ${s.number} registrada`, heldCleanupFailed)
       api('/products?q=' + encodeURIComponent(q)).then(setResults).catch(() => {})
     } catch (e: any) {
       // un responsable puede autorizar descuentos grandes o ventas bajo costo con su clave
-      if (/autorizaci|por debajo del costo|autorizaste|motivo del descuento/i.test(e.message)) setAuth({ message: e.message, username: '', password: '' }); else toast(e.message, true)
+      if (/autorizaci|por debajo del costo|autorizaste|motivo del descuento/i.test(e.message)) setAuth({ message: e.message, username: '', password: '' })
+      else if (e instanceof NetworkError) toast(`${e.message} La venta no se confirmó: tocá Cobrar de nuevo (no se duplica).`, true)
+      else toast(e.message, true)
     } finally { setBusy(false) }
   }
   async function hold(kind: 'hold' | 'quote') {
@@ -257,7 +310,7 @@ export default function Pos() {
   // Documento del cliente para facturar: busca primero local, si no está consulta a SET y permite crear/enriquecer.
   // Siempre se pide el correo: SET no lo trae y OñeTema envía la factura por correo.
   const clearDoc = () => { setDocResult(null); setDocLookup(''); setDocName(''); setDocEmail(''); setDocAddress('') }
-  const pickCustomer = (c: any) => { setCustomers((list) => (list.some((x) => x.id === c.id) ? [c, ...list.filter((x) => x.id !== c.id)] : [c, ...list])); setCustomerId(String(c.id)) }
+  const pickCustomer = (c: any) => { setCustomers((list) => (list.some((x) => x.id === c.id) ? [c, ...list.filter((x) => x.id !== c.id)] : [c, ...list])); setCustomerId(String(c.id)); setReceipt('invoice') }
   async function lookupDoc() {
     const doc = docLookup.trim()
     if (doc.replace(/\D/g, '').length < 5) { toast('Ingresá un RUC o cédula válido', true); return }
@@ -305,13 +358,13 @@ export default function Pos() {
     <>
       <div className="pos pos-modern">
         <div className="pos-left">
-          {last && <div className="pos-last-bar" role="status"><span className="pill ok">Última venta {last.number} · {gs(last.total)}{last.change_given > 0 && ` · vuelto ${gs(last.change_given)}`}</span>{last.invoice && <span className="pos-last-receptor" title="A nombre de quién salió la factura">Factura a: <b>{last.invoice.customer_ruc ? `${last.invoice.customer_name} · ${last.invoice.customer_ruc}` : 'Consumidor final (sin nombre)'}</b></span>}{last.invoice?.cdc && <button className="primary small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura</button>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}<Link to="/sales">{['owner', 'admin'].includes(user?.role ?? '') ? 'Ver o anular venta' : 'Ver venta'}</Link>{last.invoice && <Link to={`/facturacion?open=${last.invoice.id}`}>Ver factura</Link>}<button type="button" className="pos-last-close" aria-label="Ocultar última venta" onClick={() => setLast(null)}>×</button></div>}
+          {last && <div className="pos-last-bar" role="status"><span className="pill ok">Última venta {last.number} · {gs(last.total)}{last.change_given > 0 && ` · vuelto ${gs(last.change_given)}`}</span>{!last.invoice && <span className="pos-last-receptor">Ticket <b>sin factura</b></span>}{!last.invoice && <button className="primary small" onClick={() => { try { printTicket(last, shop) } catch (e: any) { toast(e.message, true) } }}>🧾 Imprimir ticket</button>}{last.invoice && <span className="pos-last-receptor" title="A nombre de quién salió la factura">Factura a: <b>{last.invoice.customer_ruc ? `${last.invoice.customer_name} · ${last.invoice.customer_ruc}` : 'Consumidor final (sin nombre)'}</b></span>}{last.invoice?.cdc && <button className="primary small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura</button>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}<Link to="/sales">{['owner', 'admin'].includes(user?.role ?? '') ? 'Ver o anular venta' : 'Ver venta'}</Link>{last.invoice && <Link to={`/facturacion?open=${last.invoice.id}`}>Ver factura</Link>}<button type="button" className="pos-last-close" aria-label="Ocultar última venta" onClick={() => setLast(null)}>×</button></div>}
           <section className="card pos-catalog" aria-label="Catálogo de productos">
             <div className="pos-section-heading"><div><span className="pos-kicker">SELECCIONÁ PRODUCTOS</span><h2>Catálogo</h2></div><span className="pos-catalog-count">{results.length} disponibles para elegir</span></div>
-            <div className="pos-search"><Icon name="search" size={19} /><input ref={input} autoFocus aria-label="Buscar productos" placeholder="Buscar por nombre, código o escanear código de barras…" value={q}
+            <div className="pos-search"><Icon name="search" size={19} /><input ref={input} autoFocus={!isTouch()} enterKeyHint="search" aria-label="Buscar productos" placeholder="Buscar por nombre, código o escanear código de barras…" value={q}
               onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onEnter()} /><button type="button" className="small" onClick={() => setCam('single')} title="Escanear con la cámara de esta pantalla" aria-label="Escanear con la cámara">📷</button><button type="button" className="small" onClick={linkPhone} title="Usar el celular como lector" aria-label="Usar el celular como lector">📱</button></div>
             <div className="results pos-results">
-              {results.map((p) => (
+              {(isTouch() ? results.slice(0, tileLimit) : results).map((p) => (
                 <button key={p.id} className="tile pos-product" onClick={() => { add(p); if (p.kind === 'product' && p.available <= 0) toast(`+1 ${p.name} · sin stock, se vende igual`, true) }} aria-label={`${p.name}, ${gs(p.sell_price ?? p.price)}. Agregar al carrito`}>
                   <span className="pos-product-visual">{p.image_url ? <img src={p.image_url} alt="" loading="lazy" /> : <Icon name={productIcon(p.name, p.kind === 'service')} size={29} />}</span>
                   <span className="pos-product-body"><span className="pos-product-name">{p.name}</span><span className="pos-product-code">{p.code}</span><span className="pos-product-bottom"><strong>{gs(p.sell_price ?? p.price)}{p.on_offer && <s className="muted" style={{ marginLeft: 6, fontWeight: 400, fontSize: 12 }}>{gs(p.price)}</s>}</strong>{p.kind === 'product' && <small className={p.available <= p.min_stock ? 'low' : ''}>{p.available} disp.</small>}</span></span>
@@ -319,6 +372,7 @@ export default function Pos() {
                 </button>
               ))}
             </div>
+            {isTouch() && results.length > tileLimit && <button type="button" className="pos-more" onClick={() => setTileLimit((n) => n + PHONE_TILES)}>Ver más productos ({results.length - tileLimit})</button>}
             {!results.length && <p className="pos-no-results muted">No hay productos con esa búsqueda.</p>}
           </section>
           {ready.length > 0 && !wo && (
@@ -364,7 +418,12 @@ export default function Pos() {
           {wo && Number(wo.deposit) > 0 && <div className="pos-deposit"><span>Anticipo ya cobrado</span><b>− {gs(wo.deposit)}</b><span>Saldo pendiente</span><b>{gs(due)}</b></div>}
           <div className="pos-payment">
             <div className="pos-payment-heading"><div><span className="pos-kicker">COBRO</span><h3>Forma de pago</h3></div><span>Podés combinar medios</span></div>
+            {posCfg.invoicing && <div className="pos-receipt" role="group" aria-label="Comprobante de la venta">
+              <button type="button" className={receipt === 'ticket' ? 'selected' : ''} aria-pressed={receipt === 'ticket'} onClick={() => setReceipt('ticket')}><Icon name="ticket" size={20} /><span><b>Ticket</b><small>Venta directa, sin datos</small></span></button>
+              <button type="button" className={receipt === 'invoice' ? 'selected' : ''} aria-pressed={receipt === 'invoice'} onClick={() => setReceipt('invoice')}><Icon name="receipt" size={20} /><span><b>Factura electrónica</b><small>Con RUC o cédula y correo</small></span></button>
+            </div>}
             <label className="pos-customer">Cliente<select value={customerId} onChange={(e) => setCustomerId(e.target.value)}><option value="">Consumidor final</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.name}{c.ruc ? ` · ${c.ruc}` : ''}</option>)}</select></label>
+            {invoice && <>
             <div className={'pos-receptor' + (selectedCustomer?.ruc ? ' ok' : '')}>Factura a nombre de: <b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b>{selectedCustomer && <small className="pos-receptor-addr">{selectedCustomer.address ? `Dirección: ${selectedCustomer.address}` : 'Sin dirección cargada'}</small>}</div>
             <div className="pos-doc">
               <div className="row" style={{ gap: 6 }}>
@@ -393,10 +452,11 @@ export default function Pos() {
                 <div className="row" style={{ marginTop: 6 }}><button type="button" className="primary small" onClick={() => saveCustomerData(docResult.customer.id)} disabled={!docResult.customer.email && !isEmail(docEmail)}>Guardar datos</button><button type="button" className="small" onClick={clearDoc}>Ahora no</button></div>
               </div>}
             </div>
-            <label className="pos-invoice-email"><span>Correo para la factura <span className="req" aria-hidden="true">*</span></span>
-              <input type="email" value={saleEmail} onChange={(e) => setSaleEmail(e.target.value)} placeholder="cliente@correo.com" aria-label="Correo para enviar la factura" required aria-invalid={!!saleEmail && !emailOk} autoComplete="off" inputMode="email" />
+            <label className="pos-invoice-email"><span>Correo para la factura {posCfg.emailRequired ? <span className="req" aria-hidden="true">*</span> : <small>(opcional)</small>}</span>
+              <input type="email" value={saleEmail} onChange={(e) => setSaleEmail(e.target.value)} placeholder="cliente@correo.com" aria-label="Correo para enviar la factura" required={posCfg.emailRequired} aria-invalid={!!saleEmail && !emailOk} autoComplete="off" inputMode="email" />
             </label>
-            {cart.length > 0 && !emailOk && <p className="pos-payment-warning" style={{ marginTop: 4 }}>{saleEmail.trim() ? 'El correo no es válido.' : 'Escribí el correo del cliente: es obligatorio para enviarle la factura electrónica.'}</p>}
+            {cart.length > 0 && emailMissing && <p className="pos-payment-warning" style={{ marginTop: 4 }}>{saleEmail.trim() ? 'El correo no es válido.' : <>Escribí el correo del cliente para la factura electrónica, o elegí <b>Ticket</b> para vender sin datos.</>}</p>}
+            </>}
             <div className="pos-pay-label">Pago al contado</div>
             <div className="pos-methods">{METHODS.map(({ key, label, icon, detail }) => <button key={key} type="button" className={'pos-method' + (key in pays ? ' selected' : '')} aria-pressed={key in pays} onClick={() => togglePayment(key)} disabled={!cart.length}><Icon name={icon} size={21} /><span><b>{label}</b><small>{detail}</small></span></button>)}</div>
             {METHODS.filter(({ key }) => key in pays).map(({ key, label, icon }) => <label className="pos-pay-input" key={key}><span><Icon name={icon} size={17} /> {label}</span><div><small>Gs.</small><NumInput min={0} step={1} inputMode="numeric" aria-label={`Monto en ${label.toLowerCase()}`} value={pays[key]} onChange={(e) => setPaymentAmount(key, e.target.value)} /></div></label>)}
@@ -432,7 +492,7 @@ export default function Pos() {
         <div className="warnbox">{auth.message}</div><p className="muted">Un responsable (administrador) ingresa su usuario y contraseña. Queda registrado quién autorizó y por qué.</p>
         <div className="form"><Field label="Usuario del responsable"><input autoFocus value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} /></Field><Field label="Contraseña"><input type="password" value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} /></Field>
           <Field label="Motivo" span={2}><input value={saleReason} onChange={(e) => setSaleReason(e.target.value)} placeholder="Motivo del descuento" /></Field></div></Modal>}
-      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge || pendingDoc} onClick={charge}>{busy ? 'Procesando…' : 'Confirmar y cobrar'}</button></>}>
+      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge || (invoice && pendingDoc)} onClick={charge}>{busy ? 'Procesando…' : 'Confirmar y cobrar'}</button></>}>
         <div className="pos-review">
           <div className="pos-review-items">
             {cart.map((l) => <div className="pos-review-item" key={l.id}>
@@ -448,17 +508,19 @@ export default function Pos() {
             {METHODS.filter(({ key }) => key in pays && Number(pays[key]) > 0).map(({ key, label }) => <div key={key}><span>{label} recibido</span><b>{gs(Number(pays[key]))}</b></div>)}
             {change > 0 && <div><span>Vuelto en efectivo</span><b>{gs(change)}</b></div>}
             {onCredit && creditAmount > 0 && <div><span>A crédito{selectedCustomer ? ' · ' + selectedCustomer.name : ''}</span><b>{gs(creditAmount)}</b></div>}
-            <div><span>Factura por correo a</span><b>{saleEmail.trim()}</b></div>
-            <div><span>Factura a nombre de</span><b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
+            {invoice ? <>
+              {saleEmail.trim() && <div><span>Factura por correo a</span><b>{saleEmail.trim()}</b></div>}
+              <div><span>Factura a nombre de</span><b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
+            </> : <div><span>Comprobante</span><b>Ticket (sin factura)</b></div>}
           </div>
-          {pendingDoc && <div className="warnbox" style={{ padding: 10 }}>
+          {invoice && pendingDoc && <div className="warnbox" style={{ padding: 10 }}>
             Escribiste el documento <b>{docLookup}</b> pero todavía no se aplicó a la venta: la factura saldría <b>sin nombre</b>.
             <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary small" onClick={() => { setReview(false); if (!docResult) lookupDoc() }}>Volver y aplicarlo</button><button type="button" className="small" onClick={clearDoc}>Facturar como consumidor final</button></div>
           </div>}
           <p className="muted" style={{ margin: 0 }}>Revisá los datos: al confirmar se registra la venta y se descuenta el stock.</p>
         </div></Modal>}
       {confirmCancel && <div className="pos-dialog-backdrop"><div className="pos-dialog card" role="dialog" aria-modal="true" aria-labelledby="pos-cancel-title"><span className="pos-dialog-icon"><Icon name="trash" size={23} /></span><h2 id="pos-cancel-title">¿Cancelar esta venta?</h2><p>Se quitarán los {units} {units === 1 ? 'producto' : 'productos'} del carrito y los importes cargados. La venta todavía no fue registrada.</p><div><button ref={cancelBack} onClick={() => { setConfirmCancel(false); cancelTrigger.current?.focus() }}>Seguir vendiendo</button><button className="danger" onClick={() => { reset(); toast('Venta actual cancelada') }}>Sí, cancelar venta</button></div></div></div>}
-      {cart.length > 0 && <a href="#cart" className="pos-bar"><span>{units} {units === 1 ? 'artículo' : 'artículos'}</span><b>{gs(total)}</b><span>Ver carrito ›</span></a>}
+      {cart.length > 0 && !cartInView && <button type="button" className="pos-bar" onClick={() => document.getElementById('cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><span>{units} {units === 1 ? 'artículo' : 'artículos'}</span><b>{gs(total)}</b><span>Ver carrito ›</span></button>}
     </>
   )
 }

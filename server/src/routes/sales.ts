@@ -52,6 +52,9 @@ const saleBody = z.object({
   // Correo al que OñeTema envía la factura electrónica. Obligatorio si la facturación electrónica está activa
   // (si no viene, se usa el correo guardado del cliente).
   email: z.string().trim().toLowerCase().max(120).email('El correo no es válido').nullish().or(z.literal('').transform(() => null)),
+  // Comprobante de la venta: 'invoice' = factura electrónica (pide correo con OñeTema activo); 'ticket' = venta directa
+  // sin factura (consumidor final apurado o que no la quiere): no pide correo ni emite nada. Se puede facturar después desde Ventas.
+  receipt: z.enum(['invoice', 'ticket']).default('invoice'),
 })
 
 // Valida y completa el detalle exigido por cada medio de cobro.
@@ -292,6 +295,12 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
     await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'sale.authorize','sale',$2)`, [rows[0].id, JSON.stringify({ requestedBy: req.user!.id })])
     return { token: issueApproval(rows[0].id, rows[0].name), approver: rows[0].name, expiresInSeconds: 300 }
   })
+  // Lo que el POS necesita saber de la facturación para armar el cobro (los cajeros no leen la configuración completa).
+  app.get('/pos/config', async (req) => {
+    requirePerm(req, 'pos.sell')
+    const inv = await getSetting(db, 'invoice')
+    return { invoicing: !!inv.enabled, emailRequired: !!inv.enabled && inv.mode === 'oietema' }
+  })
   app.post('/sales', async (req, reply) => {
     requirePerm(req, 'pos.sell')
     const b = saleBody.parse(req.body)
@@ -305,8 +314,9 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
       if (!session) throw new HttpError(409, 'Abrí la caja antes de vender')
       // Factura electrónica: sin correo del cliente no se cierra la venta (OñeTema le envía el comprobante por correo).
       const invCfg = await getSetting(tx, 'invoice')
-      let invoiceEmail: string | null = b.email ?? null
-      if (invCfg.enabled && invCfg.mode === 'oietema') {
+      const wantsInvoice = invCfg.enabled && b.receipt === 'invoice'
+      let invoiceEmail: string | null = wantsInvoice ? (b.email ?? null) : null
+      if (wantsInvoice && invCfg.mode === 'oietema') {
         const saved = b.customerId ? (await tx.query('SELECT email FROM customers WHERE id = $1', [b.customerId])).rows[0]?.email?.trim() : null
         invoiceEmail ||= saved || null
         if (!invoiceEmail) throw new HttpError(400, 'Falta el correo del cliente: es obligatorio para enviarle la factura electrónica')
@@ -432,7 +442,7 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
         items: lines.map((l) => ({ total: l.total, tax_rate: l.rate, qty: l.qty, cost: Number(l.p.cost), kind: l.p.kind })),
       })
       let invoiceId: number | null = null
-      if (invCfg.enabled) {
+      if (wantsInvoice) {
         const { rows: cu } = b.customerId ? await tx.query('SELECT name, ruc FROM customers WHERE id = $1', [b.customerId]) : { rows: [] as any[] }
         invoiceId = await createInvoice(tx, {
           saleId, customerName: cu[0]?.name ?? 'Consumidor final', customerRuc: cu[0]?.ruc ?? null, total,
