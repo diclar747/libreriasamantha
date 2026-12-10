@@ -510,3 +510,21 @@ button.pos-bar { border: 0; font: inherit; text-align: left; cursor: pointer; }
   .pos-secondary-actions { padding-bottom: 18px; }
   .main:has(.pos-modern) { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
 }
+
+/* Envío con cobro pendiente (POS) */
+.pos-ship { margin-top: 8px; }
+.pos-ship.selected > svg { color: var(--warn, #b45309); }
+.pos-ship-form { display: grid; gap: 8px; margin-top: 8px; padding: 10px; border: 1px dashed var(--border); border-radius: 12px; }
+.pos-ship-form input { width: 100%; min-height: 42px; font-size: 16px; }
+.pos-ship-form .pos-credit-info { margin: 0; }
+.pos-ship-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pos-ship-who { margin: 0; }
+.pos-review-pending > b { color: var(--warn, #b45309); }
+@media (max-width: 420px) { .pos-ship-row { grid-template-columns: 1fr; } }
+
+/* Ventas: pendientes de cobro */
+.sales-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.sales-tabs button.selected { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-text); font-weight: 600; }
+.sales-pending-total { margin-left: auto; align-self: center; }
+.collect-box { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2, var(--surface)); }
+.collect-box .row { flex-wrap: wrap; }

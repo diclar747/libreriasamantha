@@ -8,7 +8,7 @@ export function Avatar({ src, name, size }: { src?: string | null; name: string;
   return src ? <img className={'avatar' + (size ? ' ' + size : '')} src={src} alt="" /> : <span className={'avatar' + (size ? ' ' + size : '')} aria-hidden="true">{initials}</span>
 }
 
-const ICON: Record<string, IconName> = { chat_inquiry: 'chat', order_new: 'bag', order_paid: 'wallet', order_exception: 'bolt', print_request: 'print', low_stock: 'box', invoice_rejected: 'receipt' }
+const ICON: Record<string, IconName> = { chat_inquiry: 'chat', order_new: 'bag', order_paid: 'wallet', order_exception: 'bolt', print_request: 'print', low_stock: 'box', invoice_rejected: 'receipt', shipment_unpaid: 'truck' }
 const ago = (iso: string) => {
   const s = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 1000))
   if (s < 60) return 'ahora'

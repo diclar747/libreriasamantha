@@ -16,6 +16,7 @@ export const NOTIFICATION_TYPES: Record<string, { label: string; perm: string; h
   print_request: { label: 'Solicitudes de impresión', perm: 'workorders.write', hint: 'Presupuestos pedidos desde la web o WhatsApp.' },
   low_stock: { label: 'Stock bajo y reposición', perm: 'purchases.write', hint: 'Productos que llegaron al mínimo.' },
   invoice_rejected: { label: 'Facturas rechazadas', perm: 'invoices.view', hint: 'Comprobantes que no fueron aprobados.' },
+  shipment_unpaid: { label: 'Envíos sin cobrar', perm: 'pos.sell', hint: 'Envíos despachados que siguen sin cobrarse 7 días después.' },
 }
 
 type Q = Db | Tx

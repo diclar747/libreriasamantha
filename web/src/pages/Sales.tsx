@@ -11,6 +11,8 @@ function SaleDetail({ id, onClose, onChange }: { id: number; onClose: () => void
   const [ret, setRet] = useState<any>(null)
   const [billing, setBilling] = useState(false)
   const [billBusy, setBillBusy] = useState(false)
+  const [col, setCol] = useState<{ amount: number; method: string; reference: string } | null>(null)
+  const [colBusy, setColBusy] = useState(false)
   const s = d.data
   const canVoid = ['owner', 'admin'].includes(user!.role)
   if (!s) return <Modal title="Venta" onClose={onClose}><p className="muted">Cargando…</p></Modal>
@@ -18,6 +20,22 @@ function SaleDetail({ id, onClose, onChange }: { id: number; onClose: () => void
     const reason = await ask({ title: `Anular la venta ${s.number}`, reason: true, confirm: 'Anular venta', danger: true })
     if (!reason) return
     try { const r = await api(`/sales/${id}/void`, { body: { reason } }); toast(`Venta anulada. ${r.fiscal?.message ?? ''}`); d.reload(); onChange() } catch (e: any) { toast(e.message, true) }
+  }
+  const pending = Number(s.pending_amount ?? 0)
+  const collections = (s.payments ?? []).filter((p: any) => p.kind === 'customer_payment')
+  async function doCollect() {
+    if (!col || colBusy) return
+    setColBusy(true)
+    try {
+      const r = await api(`/sales/${id}/collect`, { body: { amount: col.amount, method: col.method, reference: col.reference.trim() || null } })
+      toast(r.pending > 0 ? `Cobro registrado. Queda pendiente ${gs(r.pending)}` : `Venta ${s.number} cobrada por completo`)
+      setCol(null); d.reload(); onChange()
+    } catch (e: any) { toast(e.message, true) } finally { setColBusy(false) }
+  }
+  async function cancelShipment() {
+    const reason = await ask({ title: `Cancelar el envío ${s.number}`, reason: true, confirm: 'Cancelar envío', danger: true })
+    if (!reason) return
+    try { await api(`/sales/${id}/cancel-shipment`, { body: { reason } }); toast('Envío cancelado: los artículos volvieron al stock'); d.reload(); onChange() } catch (e: any) { toast(e.message, true) }
   }
   async function doReturn() {
     const items = Object.entries(ret.qty).filter(([, n]) => Number(n) > 0).map(([saleItemId, qty]) => ({ saleItemId: Number(saleItemId), qty: Number(qty) }))
@@ -34,17 +52,36 @@ function SaleDetail({ id, onClose, onChange }: { id: number; onClose: () => void
   return (
     <Modal title={`Comprobante ${s.number}`} onClose={onClose} wide="xl" footer={<>
       <button onClick={() => window.print()}>Imprimir</button>
-      {canBill && <button className="primary" onClick={() => setBilling(true)}>Emitir factura</button>}
+      {pending > 0 && !col && <button className="primary" onClick={() => setCol({ amount: pending, method: 'cash', reference: '' })}>Registrar cobro</button>}
+      {canBill && <button className={pending > 0 ? '' : 'primary'} onClick={() => setBilling(true)}>Emitir factura</button>}
+      {s.shipment && s.status === 'completed' && !collections.length && !activeInv && <button className="danger" onClick={cancelShipment}>Cancelar envío</button>}
       {s.status !== 'void' && s.return_status !== 'full' && <button onClick={() => setRet({ qty: {}, reason: '', restock: true, method: 'cash' })}>Devolución</button>}
       {canVoid && s.status !== 'void' && <button className="danger" onClick={doVoid}>Anular venta</button>}</>}>
       <div className="print-area stack">
-        <p className="muted">{fmtDateTime(s.created_at)} · {s.user_name} · {s.customer_name ?? 'Consumidor final'} {s.status === 'void' && <span className="pill bad">Anulada</span>}{s.return_status !== 'none' && s.status !== 'void' && <span className="pill warn" style={{ marginLeft: 6 }}>{s.return_status === 'full' ? 'Devuelta' : 'Devolución parcial'}</span>}</p>
+        <p className="muted">{fmtDateTime(s.created_at)} · {s.user_name} · {s.customer_name ?? 'Consumidor final'} {s.status === 'void' && <span className="pill bad">Anulada</span>}{pending > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>Pendiente de cobro {gs(pending)}</span>}{s.status === 'completed' && Number(s.credit_amount) > 0 && pending === 0 && Number(s.returned_total) === 0 && <span className="pill ok" style={{ marginLeft: 6 }}>Cobrada</span>}{s.return_status !== 'none' && s.status !== 'void' && <span className="pill warn" style={{ marginLeft: 6 }}>{s.return_status === 'full' ? 'Devuelta' : 'Devolución parcial'}</span>}</p>
+        {s.shipment && <div className="warnbox" style={{ padding: 10 }}>
+          <b>Envío</b> · {s.customer_name ?? '—'}{s.shipment.phone || s.customer_phone ? ` · ${s.shipment.phone ?? s.customer_phone}` : ''}
+          {s.shipment.address && <div>{s.shipment.address}</div>}
+          {(s.shipment.carrier || s.shipment.tracking) && <div>Transportadora: <b>{s.shipment.carrier ?? '—'}</b>{s.shipment.tracking && <> · guía <b>{s.shipment.tracking}</b></>}</div>}
+          {s.shipment.note && <div className="muted">{s.shipment.note}</div>}
+        </div>}
+        {col && <div className="collect-box no-print">
+          <b>Registrar cobro de {s.number}</b>
+          <div className="form">
+            <Field label="Monto cobrado"><NumInput min={1} max={pending} value={col.amount} onChange={(e) => setCol({ ...col, amount: Math.min(pending, Math.max(0, Math.trunc(Number(e.target.value) || 0))) })} /></Field>
+            <Field label="Cómo pagó"><select value={col.method} onChange={(e) => setCol({ ...col, method: e.target.value })}><option value="cash">Efectivo</option><option value="transfer">Transferencia / giro</option><option value="qr">QR</option><option value="card">Tarjeta</option></select></Field>
+            <Field label="Referencia (opcional)" span={2}><input value={col.reference} onChange={(e) => setCol({ ...col, reference: e.target.value })} placeholder="N.º de transferencia, giro o comprobante de la transportadora" /></Field>
+          </div>
+          <p className="muted" style={{ margin: 0 }}>Pendiente: <b>{gs(pending)}</b>{col.amount < pending && col.amount > 0 && <> · después de este cobro quedan <b>{gs(pending - col.amount)}</b></>}. El dinero entra a {col.method === 'cash' ? 'tu caja abierta' : 'la cuenta del medio elegido'} de hoy.</p>
+          <div className="row"><button onClick={() => setCol(null)}>Cancelar</button><button className="primary" disabled={colBusy || col.amount <= 0} onClick={doCollect}>{colBusy ? 'Registrando…' : `Cobrar ${gs(col.amount)}`}</button></div>
+        </div>}
         <table><thead><tr><th>Producto</th><th className="num">Cant.</th><th className="num">Precio</th><th className="num">Desc.</th><th className="num">Total</th></tr></thead>
           <tbody>{s.items.map((i: any) => <tr key={i.id}><td>{i.name}{i.promo_label && <span className="pill ok" style={{ marginLeft: 6 }}>{i.promo_label}</span>}{i.list_price && Number(i.list_price) !== Number(i.unit_price) && <div className="muted">Precio de lista {gs(i.list_price)}</div>}{i.returned_qty > 0 && <div className="muted">Devueltos: {i.returned_qty}</div>}</td><td className="num">{i.qty}</td><td className="num">{gs(i.unit_price)}</td><td className="num">{Number(i.discount) ? gs(i.discount) : ''}</td><td className="num">{gs(i.total)}</td></tr>)}</tbody></table>
         {Number(s.discount) > 0 && <p className="num">Descuento general: {gs(s.discount)}{s.discount_reason ? ` — ${s.discount_reason}` : ''}</p>}
         <p className="num total" style={{ fontSize: 22 }}>Total {gs(s.total)}</p>
-        <p className="muted num">Pagos: {s.payments.filter((p: any) => p.kind === 'sale').map((p: any) => `${paymentMethodLabel(p.method)} ${gs(p.amount)}`).join(' · ') || '—'}{s.credit_amount > 0 && ` · a crédito ${gs(s.credit_amount)}`}{Number(s.change_given) > 0 && ` · vuelto ${gs(s.change_given)}`}</p>
-        {!!s.installments?.length && <><h3>Cuotas</h3><table><tbody>{s.installments.map((i: any) => <tr key={i.id}><td>Cuota {i.number}</td><td>{new Date(i.due_date).toLocaleDateString('es-PY')}</td><td className="num">{gs(i.amount)}</td><td><Status value={i.status} label={i.status === 'open' ? 'Pendiente' : 'Pagada'} /></td></tr>)}</tbody></table></>}
+        <p className="muted num">Pagos: {s.payments.filter((p: any) => p.kind === 'sale').map((p: any) => `${paymentMethodLabel(p.method)} ${gs(p.amount)}`).join(' · ') || '—'}{s.credit_amount > 0 && ` · ${s.shipment ? 'pendiente al despachar' : 'a crédito'} ${gs(s.credit_amount)}`}{Number(s.change_given) > 0 && ` · vuelto ${gs(s.change_given)}`}</p>
+        {!!collections.length && <p className="muted num">Cobros posteriores: {collections.map((p: any) => `${fmtDateTime(p.at)} ${paymentMethodLabel(p.method)} ${gs(p.amount)}${p.reference ? ` (${p.reference})` : ''}`).join(' · ')}</p>}
+        {!!s.installments?.length && !s.shipment && <><h3>Cuotas</h3><table><tbody>{s.installments.map((i: any) => <tr key={i.id}><td>Cuota {i.number}</td><td>{new Date(i.due_date).toLocaleDateString('es-PY')}</td><td className="num">{gs(i.amount)}</td><td><Status value={i.status === 'open' && Number(i.amount) - Number(i.paid) - Number(i.credited) <= 0 ? 'paid' : i.status} label={i.status === 'void' ? 'Anulada' : Number(i.amount) - Number(i.paid) - Number(i.credited) <= 0 ? 'Pagada' : 'Pendiente'} /></td></tr>)}</tbody></table></>}
         {!!s.returns?.length && <><h3>Devoluciones</h3><table><tbody>{s.returns.map((r: any) => <tr key={r.id}><td>{fmtDateTime(r.created_at)}</td><td>{r.reason}</td><td>{r.user_name}</td><td className="num">{gs(r.total)}</td></tr>)}</tbody></table></>}
         {s.status === 'void' && <p className="muted">Motivo de anulación: {s.void_reason}</p>}
         {!!s.invoices?.length && <div className="no-print"><h3>Facturación electrónica</h3>
@@ -74,25 +111,33 @@ function SaleDetail({ id, onClose, onChange }: { id: number; onClose: () => void
 export default function Sales() {
   const [sp, setSp] = useSearchParams()
   const [f, setF] = useState({ from: '', to: '', q: '' })
+  const onlyPending = sp.get('pending') === '1'
+  const setPending = (on: boolean) => { setPage(1); const n = new URLSearchParams(sp); if (on) n.set('pending', '1'); else n.delete('pending'); n.delete('open'); setSp(n) }
   const q = useDebounced(f.q)
   const [page, setPage] = useState(1)
-  const list = useQuery<any[]>('/sales?' + qs({ from: f.from, to: f.to ? f.to + 'T23:59:59' : '', limit: 300 }))
+  const list = useQuery<any[]>('/sales?' + qs(onlyPending ? { pending: 1, limit: 500 } : { from: f.from, to: f.to ? f.to + 'T23:59:59' : '', limit: 300 }))
+  const pendingCount = useQuery<any[]>('/sales?pending=1&limit=500')
   const [open, setOpen] = useState<number | null>(sp.get('open') ? Number(sp.get('open')) : null)
-  const rows = (list.data ?? []).filter((s) => !q || [s.number, s.customer_name, s.user_name].some((v) => String(v ?? '').toLowerCase().includes(q.toLowerCase())))
+  const rows = (list.data ?? []).filter((s) => !q || [s.number, s.customer_name, s.user_name, s.customer_phone, s.shipment?.carrier, s.shipment?.tracking].some((v) => String(v ?? '').toLowerCase().includes(q.toLowerCase())))
   const size = 30
   const view = rows.slice((page - 1) * size, page * size)
   return (
     <>
       <div className="head"><div><h1>Ventas</h1><span className="muted">{rows.length} ventas · para análisis y exportación usá Reportes</span></div></div>
       <div className="card">
-        <div className="toolbar"><Field label="Buscar"><input value={f.q} onChange={(e) => { setF({ ...f, q: e.target.value }); setPage(1) }} placeholder="N.º, cliente, cajero" /></Field><Field label="Desde"><input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field><Field label="Hasta"><input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field></div>
+        <div className="sales-tabs" role="tablist">
+          <button role="tab" aria-selected={!onlyPending} className={!onlyPending ? 'selected' : ''} onClick={() => setPending(false)}>Todas</button>
+          <button role="tab" aria-selected={onlyPending} className={onlyPending ? 'selected' : ''} onClick={() => setPending(true)}>Pendientes de cobro{pendingCount.data?.length ? ` (${pendingCount.data.length})` : ''}</button>
+          {onlyPending && !!rows.length && <span className="sales-pending-total muted">Total por cobrar: <b>{gs(rows.reduce((a, s) => a + Number(s.pending_amount), 0))}</b></span>}
+        </div>
+        <div className="toolbar"><Field label="Buscar"><input value={f.q} onChange={(e) => { setF({ ...f, q: e.target.value }); setPage(1) }} placeholder="N.º, cliente, cajero" /></Field>{!onlyPending && <><Field label="Desde"><input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field><Field label="Hasta"><input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field></>}</div>
         <div className="table-wrap"><table><thead><tr><th>N.º</th><th>Fecha</th><th>Canal</th><th>Cliente</th><th>Usuario</th><th className="num">Total</th><th>Estado</th></tr></thead>
-          <tbody>{view.map((s) => <tr key={s.id} className="clickable" onClick={() => setOpen(s.id)}><td><b>{s.number}</b></td><td>{fmtDateTime(s.created_at)}</td><td>{{ pos: 'Mostrador', web: 'Tienda', whatsapp: 'WhatsApp' }[s.channel as string] ?? s.channel}</td><td>{s.customer_name ?? '—'}</td><td>{s.user_name}</td><td className="num">{gs(s.total)}</td>
-            <td><span className={'pill ' + (s.status === 'void' ? 'bad' : s.return_status !== 'none' ? 'warn' : 'ok')}>{s.status === 'void' ? 'Anulada' : s.return_status === 'full' ? 'Devuelta' : s.return_status === 'partial' ? 'Devolución parcial' : 'Completada'}</span></td></tr>)}
-            {!view.length && <EmptyRow cols={7} text="Sin ventas" />}</tbody></table></div>
+          <tbody>{view.map((s) => <tr key={s.id} className="clickable" onClick={() => setOpen(s.id)}><td><b>{s.number}</b></td><td>{fmtDateTime(s.created_at)}</td><td>{{ pos: 'Mostrador', web: 'Tienda', whatsapp: 'WhatsApp' }[s.channel as string] ?? s.channel}</td><td>{s.customer_name ?? '—'}{s.shipment && <div className="muted">Envío{s.shipment.carrier ? ` · ${s.shipment.carrier}` : ''}</div>}</td><td>{s.user_name}</td><td className="num">{gs(s.total)}</td>
+            <td><span className={'pill ' + (s.status === 'void' ? 'bad' : s.return_status !== 'none' || Number(s.pending_amount) > 0 ? 'warn' : 'ok')}>{s.status === 'void' ? 'Anulada' : s.return_status === 'full' ? 'Devuelta' : s.return_status === 'partial' ? 'Devolución parcial' : Number(s.pending_amount) > 0 ? `Pendiente · ${gs(s.pending_amount)}` : 'Completada'}</span>{onlyPending && <div className="muted">hace {Math.max(0, Math.floor((Date.now() - new Date(s.created_at).getTime()) / 86_400_000))} días</div>}</td></tr>)}
+            {!view.length && <EmptyRow cols={7} text={onlyPending ? 'No hay ventas pendientes de cobro' : 'Sin ventas'} />}</tbody></table></div>
         <Pager page={page} pages={Math.max(1, Math.ceil(rows.length / size))} total={rows.length} pageSize={size} onPage={setPage} />
       </div>
-      {open && <SaleDetail id={open} onClose={() => { setOpen(null); if (sp.get('open')) setSp({}) }} onChange={list.reload} />}
+      {open && <SaleDetail id={open} onClose={() => { setOpen(null); if (sp.get('open')) { const n = new URLSearchParams(sp); n.delete('open'); setSp(n) } }} onChange={() => { list.reload(); pendingCount.reload() }} />}
     </>
   )
 }

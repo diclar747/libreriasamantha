@@ -6,7 +6,7 @@ import { releaseExpiredReservations } from './orders.js'
 import { flushOutbox } from './services.js'
 import { ensureDefaultPrompts } from './ai.js'
 import { flushPushes } from './notifications.js'
-import { ensureInstallments } from './credit.js'
+import { ensureInstallments, notifyUnpaidShipments } from './credit.js'
 import { runRecurringExpenses } from './routes/treasury.js'
 
 const url = process.env.DATABASE_URL
@@ -27,6 +27,7 @@ if (httpsPort > 0) {
 }
 
 // Tareas periódicas: liberar reservas vencidas y enviar mensajes pendientes (con reintentos).
-setInterval(() => { runRecurringExpenses(db).catch((e) => app.log.error(e)) }, 6 * 3600_000)
+setInterval(() => { runRecurringExpenses(db).catch((e) => app.log.error(e)); notifyUnpaidShipments(db).catch((e) => app.log.error(e)) }, 6 * 3600_000)
+notifyUnpaidShipments(db).catch((e) => app.log.error(e))
 setInterval(() => { flushPushes(db).catch((e) => app.log.error(e)) }, 5_000)
 setInterval(() => { releaseExpiredReservations(db).catch((e) => app.log.error(e)); flushOutbox(db).catch((e) => app.log.error(e)) }, 60_000)

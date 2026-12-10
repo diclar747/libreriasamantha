@@ -1,4 +1,5 @@
 import type { Db, Tx } from './db/client.js'
+import { notify } from './notifications.js'
 
 type Q = Db | Tx
 
@@ -33,6 +34,22 @@ export async function applyCustomerPayment(tx: Tx, customerId: number, paymentId
   const { rows } = await tx.query(
     `SELECT id, amount - credited - paid AS open FROM installments
      WHERE customer_id = $1 AND status = 'open' AND amount - credited - paid > 0 ORDER BY due_date, id FOR UPDATE`, [customerId])
+  let left = amount
+  for (const r of rows) {
+    if (left <= 0) break
+    const x = Math.min(left, Number(r.open))
+    await tx.query('UPDATE installments SET paid = paid + $2 WHERE id = $1', [r.id, x])
+    await tx.query('INSERT INTO payment_applications (payment_id, installment_id, amount) VALUES ($1,$2,$3)', [paymentId, r.id, x])
+    left -= x
+  }
+  return amount - left
+}
+
+// Cobro de una venta puntual (envío con cobro pendiente): reduce solo las cuotas de esa venta.
+export async function applySalePayment(tx: Tx, saleId: number, paymentId: number, amount: number) {
+  const { rows } = await tx.query(
+    `SELECT id, amount - credited - paid AS open FROM installments
+     WHERE sale_id = $1 AND status = 'open' AND amount - credited - paid > 0 ORDER BY due_date, id FOR UPDATE`, [saleId])
   let left = amount
   for (const r of rows) {
     if (left <= 0) break
@@ -88,3 +105,21 @@ export async function ensureInstallments(db: Db) {
 // Antigüedad de la deuda a una fecha: no vencida, 1-30, 31-60, 61-90 y más de 90 días de atraso.
 export const AGING_BUCKETS = ['Al día', '1-30 días', '31-60 días', '61-90 días', 'Más de 90 días'] as const
 export const agingBucket = (daysLate: number) => (daysLate <= 0 ? 0 : daysLate <= 30 ? 1 : daysLate <= 60 ? 2 : daysLate <= 90 ? 3 : 4)
+
+// Envíos con cobro pendiente que pasaron la fecha de cobro (7 días) sin pagarse del todo: un aviso por venta.
+export async function notifyUnpaidShipments(db: Db) {
+  const { rows } = await db.query(
+    `SELECT s.id, s.number, s.shipment, c.name AS customer, SUM(i.amount - i.credited - i.paid)::bigint AS pending, (current_date - MIN(i.due_date))::int AS late
+     FROM sales s JOIN installments i ON i.sale_id = s.id AND i.status = 'open' LEFT JOIN customers c ON c.id = s.customer_id
+     WHERE s.status = 'completed' AND s.shipment IS NOT NULL
+     GROUP BY s.id, c.name HAVING SUM(i.amount - i.credited - i.paid) > 0 AND MIN(i.due_date) <= current_date`)
+  for (const r of rows) {
+    const carrier = r.shipment?.carrier ? ` · ${r.shipment.carrier}` : ''
+    await notify(db, {
+      type: 'shipment_unpaid', dedupeKey: `shipment_unpaid:${r.id}`, link: `/sales?open=${r.id}`,
+      title: `Envío ${r.number} sin cobrar`,
+      body: `${r.customer ?? 'Cliente'} debe Gs. ${Number(r.pending).toLocaleString('es-PY')}${carrier}. Registrá el cobro en Ventas → Pendientes de cobro.`,
+    })
+  }
+  return rows.length
+}

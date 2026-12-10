@@ -53,7 +53,9 @@ export const MOVEMENTS_SQL = `
   WHERE p.kind = 'sale' AND p.method <> 'advance'
   UNION ALL
   SELECT 'pay:' || p.id, p.at, 'customer_payment', 'in', p.amount::bigint,
-    CASE WHEN p.customer_id IS NULL THEN 'Anticipo de trabajo de impresión' ELSE 'Cobranza de cuotas — ' || c.name END,
+    CASE WHEN p.customer_id IS NULL THEN 'Anticipo de trabajo de impresión'
+         WHEN p.sale_id IS NOT NULL THEN 'Cobro pendiente de ' || (SELECT number FROM sales WHERE id = p.sale_id) || ' — ' || c.name
+         ELSE 'Cobranza de cuotas — ' || c.name END,
     CASE WHEN p.customer_id IS NULL THEN 'Anticipos de clientes' ELSE 'Cobranza de crédito' END, p.method::text,
     (${payAcct})::int, (${payDelta})::bigint, p.session_id,
     'customer', p.customer_id, c.name::text, p.user_id, 'customer', p.customer_id, NULL::text, p.reference::text, NULL::text,
