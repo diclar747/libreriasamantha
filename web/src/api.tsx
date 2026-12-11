@@ -31,7 +31,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     return {}
   }).finally(() => clearTimeout(timer))
   if (res.status === 401 && token) { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); location.reload() }
-  if (!res.ok) throw new Error(data.error ?? `Error ${res.status}`)
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `Error ${res.status}`), { status: res.status })
   return data
 }
 
@@ -75,7 +75,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try { return JSON.parse(localStorage.getItem(USER_KEY) ?? 'null') } catch { return null }
   })
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null)
-  const toast = useCallback((text: string, err = false) => { setMsg({ text, err }); setTimeout(() => setMsg(null), 4000) }, [])
+  const toast = useCallback((text: string, err = false) => { setMsg({ text, err }); setTimeout(() => setMsg((m) => (m?.text === text ? null : m)), err ? 7000 : 4000) }, [])
   const login = async (username: string, password: string) => {
     const r = await api('/login', { body: { username, password } })
     localStorage.setItem(TOKEN_KEY, r.token); localStorage.setItem(USER_KEY, JSON.stringify(r.user)); setUser(r.user)

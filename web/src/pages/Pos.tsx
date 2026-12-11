@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, gs, NetworkError, openKude, useApp } from '../api'
 import { Icon, type IconName } from '../components/Icons'
 import QRCode from 'qrcode'
@@ -65,6 +65,23 @@ ${sale.shipment ? `<p style="text-align:left"><b>ENVÍO</b><br>${esc(sale.custom
 
 // Transportadoras usadas en este equipo, para elegirlas rápido la próxima vez.
 const CARRIERS_KEY = 'pos.carriers'
+// Venta en curso: la clave se guarda ANTES de mandar el cobro. Si la respuesta no vuelve (señal cortada, app cerrada,
+// cambio de pantalla) el POS pregunta al servidor con esa clave y dice con certeza si la venta y la factura quedaron hechas.
+const PENDING_KEY = 'pos.pendingSale'
+type PendingSale = { key: string; total: number; at: number; invoice: boolean }
+const readPending = (): PendingSale | null => { try { return JSON.parse(localStorage.getItem(PENDING_KEY) ?? 'null') } catch { return null } }
+const savePending = (p: PendingSale) => { try { localStorage.setItem(PENDING_KEY, JSON.stringify(p)) } catch { /* sin almacenamiento */ } }
+const clearPending = () => { try { localStorage.removeItem(PENDING_KEY) } catch { /* sin almacenamiento */ } }
+// Sin respuesta clara del servidor: error de red, o un 5xx del proxy (la venta pudo haberse grabado igual).
+const isUnsure = (e: any) => e instanceof NetworkError || Number(e?.status) >= 500
+type ChargePhase = 'sale' | 'invoice' | 'slow' | 'retry'
+const PHASE_TEXT: Record<ChargePhase, string> = {
+  sale: 'Registrando la venta…',
+  invoice: 'Emitiendo la factura electrónica en SET…',
+  slow: 'La conexión está lenta. Esperá, no cierres ni vuelvas a tocar: la venta no se duplica.',
+  retry: 'Se cortó la señal: reintentando el mismo cobro (no se duplica)…',
+}
+
 function recentCarriers(): string[] { try { return JSON.parse(localStorage.getItem(CARRIERS_KEY) ?? '[]') } catch { return [] } }
 function rememberCarrier(c: string) { try { localStorage.setItem(CARRIERS_KEY, JSON.stringify([c, ...recentCarriers().filter((x) => x.toLowerCase() !== c.toLowerCase())].slice(0, 8))) } catch { /* sin almacenamiento */ } }
 
@@ -101,6 +118,11 @@ export default function Pos() {
   const [wo, setWo] = useState<any>(null)
   const [ready, setReady] = useState<any[]>([])
   const [busy, setBusy] = useState(false)
+  const navigate = useNavigate()
+  const busyRef = useRef(false) // bloquea el doble toque antes de que React redibuje el botón
+  const [phase, setPhase] = useState<ChargePhase | null>(null)
+  const [done, setDone] = useState<any>(null) // venta recién confirmada: pantalla clara con número y factura
+  const [unsure, setUnsure] = useState<null | { message: string; checking: boolean; notFound?: boolean }>(null)
   const [review, setReview] = useState(false)
   const saleKey = useRef(uid())
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -117,6 +139,20 @@ export default function Pos() {
   const cancelBack = useRef<HTMLButtonElement>(null)
 
   const loadHeld = () => api('/held').then(setHeld).catch(() => {})
+  // Al abrir el POS: si quedó un cobro sin respuesta (se cerró la app o se cambió de pantalla), se verifica en el servidor.
+  useEffect(() => {
+    const p = readPending()
+    if (!p) return
+    if (Date.now() - p.at > 2 * 86400_000) { clearPending(); return }
+    const t = setTimeout(verifyPending, Math.max(0, 6000 - (Date.now() - p.at))) // un cobro recién mandado puede estar terminando
+    return () => clearTimeout(t)
+  }, [])
+  // Mientras se cobra, el navegador avisa antes de cerrar o recargar la página.
+  useEffect(() => {
+    if (!busy) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn)
+  }, [busy])
   useEffect(() => {
     api('/cash/current').then((c) => setCashOpen(!!c.session)).catch(() => setCashOpen(false))
     api('/customers').then(setCustomers).catch(() => {})
@@ -247,42 +283,73 @@ export default function Pos() {
   const reset = () => { setReceipt('ticket'); setGlobalDisc(0); setSaleReason(''); setApproval(null); setWo(null); setCart([]); setPays({}); setAutoCash(true); setCustomerId(''); setOnCredit(false); setShip(null); setActiveHeldId(null); setConfirmCancel(false); setReview(false); setDocLookup(''); setDocResult(null); setDocName(''); setDocEmail(''); setDocAddress(''); setSaleEmail(''); saleKey.current = uid(); if (!isTouch()) input.current?.focus() }
 
   async function charge() {
-    if (!canCharge) return
-    setReview(false)
-    setBusy(true)
+    if (!canCharge || busyRef.current || (invoice && pendingDoc)) return
+    busyRef.current = true
+    setReview(false); setUnsure(null)
+    setBusy(true); setPhase('sale')
+    const key = saleKey.current
+    savePending({ key, total: due, at: Date.now(), invoice })
+    const timers = [
+      invoice ? setTimeout(() => setPhase((p) => (p === 'sale' ? 'invoice' : p)), 1200) : 0,
+      setTimeout(() => setPhase((p) => (p && p !== 'retry' ? 'slow' : p)), 10_000),
+    ]
     try {
       const payments = Object.entries(pays).filter(([, v]) => Number(v) > 0).map(([method, v]) => ({ method, amount: Number(v) }))
       const body = {
         customerId: customerId ? Number(customerId) : null, onCredit, workOrderId: wo?.id,
-        items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount, ...(l.taxRate !== undefined ? { taxRate: l.taxRate } : {}) })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: saleKey.current, allowNoStock: true,
+        items: cart.map((l) => ({ productId: l.id, qty: l.qty, discount: l.discount, ...(l.taxRate !== undefined ? { taxRate: l.taxRate } : {}) })), payments, discount: globalDisc, discountReason: saleReason || cart.map((l) => l.reason).find(Boolean) || undefined, approvalToken: approval ?? undefined, idempotencyKey: key, allowNoStock: true,
         receipt: invoice ? 'invoice' : 'ticket', email: invoice ? saleEmail.trim() : '',
         ...(ship ? { onCredit: false, shipment: { customerName: customerId ? undefined : ship.name.trim(), phone: ship.phone.trim() || undefined, address: ship.address.trim() || undefined, carrier: ship.carrier.trim() || undefined, tracking: ship.tracking.trim() || undefined, note: ship.note.trim() || undefined } } : {}),
       }
       // Si la señal se corta, se reintenta con la misma clave: el servidor devuelve la venta ya registrada y nunca la duplica.
       let s: any
       for (let attempt = 1; ; attempt++) {
-        try { s = await api('/sales', { body, timeoutMs: 45_000 }); break } catch (e) {
-          if (!(e instanceof NetworkError) || attempt >= 3) throw e
-          toast('Conexión lenta: reintentando el cobro…', true)
+        try { s = await api('/sales', { body, timeoutMs: 30_000 }); break } catch (e) {
+          if (!isUnsure(e) || attempt >= 3) throw e
+          setPhase('retry')
           await new Promise((ok) => setTimeout(ok, 1500 * attempt))
         }
       }
-      if (ship?.carrier.trim()) rememberCarrier(ship.carrier.trim())
-      const snapshot = { customer: selectedCustomer?.name ?? ship?.name.trim(), lines: cart.map((l) => ({ name: l.name, qty: l.qty, price: l.price, discount: l.discount })), pays: METHODS.filter(({ key }) => Number(pays[key]) > 0).map(({ key, label }) => ({ label, amount: Number(pays[key]) })) }
-      let heldCleanupFailed = false
-      if (activeHeldId) await api('/held/' + activeHeldId, { method: 'DELETE' }).catch(() => { heldCleanupFailed = true })
-      setLast({ ...s, ...snapshot }); reset(); loadHeld()
-      document.querySelector('.pos-cart')?.scrollTo({ top: 0 }) // el carrito vuelve arriba para la próxima venta
-      if (isTouch()) window.scrollTo({ top: 0, behavior: 'smooth' }) // en el celular: arriba, a la última venta y al buscador
-      toast(heldCleanupFailed ? `Venta ${s.number} registrada; revisá la lista de suspendidas` : s.shipment && Number(s.credit_amount) > 0 ? `Envío ${s.number} registrado: salió del stock, pendiente de cobro ${gs(s.credit_amount)}` : `Venta ${s.number} registrada`, heldCleanupFailed)
-      api('/products?q=' + encodeURIComponent(q)).then(setResults).catch(() => {})
-      if (s.shipment) api('/customers').then(setCustomers).catch(() => {}) // el cliente del envío pudo crearse recién
+      clearPending()
+      finishSale(s)
     } catch (e: any) {
-      // un responsable puede autorizar descuentos grandes o ventas bajo costo con su clave
-      if (/autorizaci|por debajo del costo|autorizaste|motivo del descuento/i.test(e.message)) setAuth({ message: e.message, username: '', password: '' })
-      else if (e instanceof NetworkError) toast(`${e.message} La venta no se confirmó: tocá Cobrar de nuevo (no se duplica).`, true)
-      else toast(e.message, true)
-    } finally { setBusy(false) }
+      if (isUnsure(e)) {
+        // No sabemos si llegó: el carrito queda tal cual y se pregunta al servidor con la misma clave.
+        setUnsure({ message: e.message, checking: false })
+        verifyPending()
+      } else {
+        clearPending() // el servidor respondió con un error: la venta NO se registró
+        // un responsable puede autorizar descuentos grandes o ventas bajo costo con su clave
+        if (/autorizaci|por debajo del costo|autorizaste|motivo del descuento/i.test(e.message)) setAuth({ message: e.message, username: '', password: '' })
+        else toast(e.message, true)
+      }
+    } finally { timers.forEach((t) => t && clearTimeout(t)); busyRef.current = false; setBusy(false); setPhase(null) }
+  }
+  // Venta confirmada por el servidor (al cobrar o al verificar después): se muestra con número y estado de la factura.
+  async function finishSale(s: any) {
+    if (ship?.carrier.trim()) rememberCarrier(ship.carrier.trim())
+    const snapshot = { customer: selectedCustomer?.name ?? ship?.name.trim(), lines: cart.map((l) => ({ name: l.name, qty: l.qty, price: l.price, discount: l.discount })), pays: METHODS.filter(({ key }) => Number(pays[key]) > 0).map(({ key, label }) => ({ label, amount: Number(pays[key]) })) }
+    let heldCleanupFailed = false
+    if (activeHeldId) await api('/held/' + activeHeldId, { method: 'DELETE' }).catch(() => { heldCleanupFailed = true })
+    const full = { ...s, ...snapshot }
+    setLast(full); setDone(full); setUnsure(null); reset(); loadHeld()
+    document.querySelector('.pos-cart')?.scrollTo({ top: 0 }) // el carrito vuelve arriba para la próxima venta
+    if (isTouch()) window.scrollTo({ top: 0, behavior: 'smooth' }) // en el celular: arriba, a la última venta y al buscador
+    if (heldCleanupFailed) toast(`Venta ${s.number} registrada; revisá la lista de suspendidas`, true)
+    api('/products?q=' + encodeURIComponent(q)).then(setResults).catch(() => {})
+    if (s.shipment) api('/customers').then(setCustomers).catch(() => {}) // el cliente del envío pudo crearse recién
+  }
+  // ¿Llegó la venta? Pregunta al servidor por la clave guardada antes de cobrar.
+  async function verifyPending() {
+    const p = readPending()
+    if (!p) { setUnsure(null); return }
+    setUnsure((u) => ({ message: u?.message ?? '', checking: true }))
+    try {
+      const r = await api('/sales/by-key/' + encodeURIComponent(p.key), { timeoutMs: 15_000 })
+      if (r.found) { clearPending(); await finishSale({ ...r.sale, recovered: true }) }
+      else if (!cart.length) { clearPending(); setUnsure(null); toast('La venta que había quedado en proceso no llegó al servidor: no se registró. Cargala de nuevo.', true) }
+      else setUnsure({ message: '', checking: false, notFound: true })
+    } catch (e: any) { setUnsure({ message: e.message, checking: false }) }
   }
   async function hold(kind: 'hold' | 'quote') {
     if (!cart.length || busy) return
@@ -525,8 +592,12 @@ export default function Pos() {
         <div className="warnbox">{auth.message}</div><p className="muted">Un responsable (administrador) ingresa su usuario y contraseña. Queda registrado quién autorizó y por qué.</p>
         <div className="form"><Field label="Usuario del responsable"><input autoFocus value={auth.username} onChange={(e) => setAuth({ ...auth, username: e.target.value })} /></Field><Field label="Contraseña"><input type="password" value={auth.password} onChange={(e) => setAuth({ ...auth, password: e.target.value })} /></Field>
           <Field label="Motivo" span={2}><input value={saleReason} onChange={(e) => setSaleReason(e.target.value)} placeholder="Motivo del descuento" /></Field></div></Modal>}
-      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge || (invoice && pendingDoc)} onClick={charge}>{busy ? 'Procesando…' : ship ? 'Confirmar y despachar' : 'Confirmar y cobrar'}</button></>}>
+      {review && <Modal title="Confirmá la venta" onClose={() => setReview(false)} footer={<><button onClick={() => setReview(false)}>Volver</button><button className="primary" disabled={busy || !canCharge || (invoice && pendingDoc)} onClick={charge}>{busy ? 'Procesando…' : invoice && pendingDoc ? 'Primero aplicá el documento ↑' : ship ? 'Confirmar y despachar' : invoice ? 'Confirmar, cobrar y facturar' : 'Confirmar y cobrar'}</button></>}>
         <div className="pos-review">
+          {invoice && pendingDoc && <div className="warnbox" style={{ padding: 10 }}>
+            Escribiste el documento <b>{docLookup}</b> pero todavía no se aplicó a la venta: la factura saldría <b>sin nombre</b>.
+            <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary small" onClick={() => { setReview(false); if (!docResult) lookupDoc() }}>Volver y aplicarlo</button><button type="button" className="small" onClick={clearDoc}>Facturar como consumidor final</button></div>
+          </div>}
           <div className="pos-review-items">
             {cart.map((l) => <div className="pos-review-item" key={l.id}>
               <div className="pos-review-name"><b>{l.name}</b><small>{l.qty} × {gs(l.price)}{l.discount ? ` · desc. −${gs(l.discount)}` : ''} · <span className={'pos-tax-tag tax-' + (l.taxRate ?? 10)}>{TAX_LABEL[l.taxRate ?? 10]}</span></small></div>
@@ -551,12 +622,37 @@ export default function Pos() {
               <div><span>Factura a nombre de</span><b>{selectedCustomer ? `${selectedCustomer.name}${selectedCustomer.ruc ? ' · ' + selectedCustomer.ruc : ''}` : 'Consumidor final (sin nombre)'}</b></div>
             </> : <div><span>Comprobante</span><b>Ticket (sin factura)</b></div>}
           </div>
-          {invoice && pendingDoc && <div className="warnbox" style={{ padding: 10 }}>
-            Escribiste el documento <b>{docLookup}</b> pero todavía no se aplicó a la venta: la factura saldría <b>sin nombre</b>.
-            <div className="row" style={{ marginTop: 8 }}><button type="button" className="primary small" onClick={() => { setReview(false); if (!docResult) lookupDoc() }}>Volver y aplicarlo</button><button type="button" className="small" onClick={clearDoc}>Facturar como consumidor final</button></div>
-          </div>}
           <p className="muted" style={{ margin: 0 }}>{ship ? 'Al confirmar, el artículo sale del stock y la venta queda pendiente de cobro hasta que registres el pago en Ventas.' : 'Revisá los datos: al confirmar se registra la venta y se descuenta el stock.'}</p>
         </div></Modal>}
+      {busy && phase && <div className="pos-processing" role="alertdialog" aria-modal="true" aria-live="assertive" aria-label="Procesando el cobro">
+        <div className="pos-processing-card card"><span className="pos-spinner" aria-hidden="true" /><b>{PHASE_TEXT[phase]}</b>
+          <small>{invoice ? 'Venta con factura electrónica' : 'Venta con ticket'} · {gs(due)}</small></div></div>}
+      {unsure && <div className="pos-dialog-backdrop"><div className="pos-dialog card pos-unsure" role="dialog" aria-modal="true" aria-labelledby="pos-unsure-title">
+        {unsure.checking ? <><span className="pos-spinner" aria-hidden="true" /><h2 id="pos-unsure-title">Verificando si la venta llegó…</h2><p>Estamos preguntando al servidor. No vuelvas a cobrar todavía.</p></>
+          : unsure.notFound ? <><span className="pos-dialog-icon"><Icon name="close" size={23} /></span><h2 id="pos-unsure-title">La venta NO se registró</h2>
+            <p>El servidor confirma que este cobro no llegó: <b>no se vendió ni se facturó</b>. El carrito sigue cargado; podés cobrar de nuevo.</p>
+            <div><button onClick={() => { clearPending(); setUnsure(null) }}>Revisar el carrito</button><button className="primary" onClick={() => { setUnsure(null); charge() }}>Cobrar de nuevo</button></div></>
+          : <><span className="pos-dialog-icon"><Icon name="wifioff" size={23} /></span><h2 id="pos-unsure-title">No pudimos confirmar la venta</h2>
+            <p>{unsure.message} Puede que se haya registrado. <b>No la cargues de nuevo</b>: tocá Verificar y te decimos con certeza si se vendió y facturó.</p>
+            <div><button className="primary" onClick={verifyPending}>Verificar ahora</button></div></>}
+      </div></div>}
+      {done && <div className="pos-dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setDone(null)}><div className="pos-dialog card pos-done" role="dialog" aria-modal="true" aria-labelledby="pos-done-title">
+        <span className="pos-done-icon"><Icon name="tick" size={30} /></span>
+        <h2 id="pos-done-title">Venta {done.number} registrada</h2>
+        <p className="pos-done-total">{gs(done.total)}{Number(done.change_given) > 0 && <> · vuelto <b>{gs(done.change_given)}</b></>}</p>
+        {(done.duplicate || done.recovered) && <p className="muted">Ya estaba registrada: no se cobró ni se facturó dos veces.</p>}
+        {done.shipment && Number(done.credit_amount) > 0 && <p className="pill warn">Envío · pendiente de cobro {gs(done.credit_amount)}</p>}
+        {done.invoice ? (done.invoice.status === 'approved'
+          ? <div className="okbox pos-done-inv"><b>Factura {done.invoice.provider_number || done.invoice.number} aprobada por SET</b><small>A nombre de {done.invoice.customer_ruc ? `${done.invoice.customer_name} · ${done.invoice.customer_ruc}` : 'consumidor final'}</small></div>
+          : <div className="warnbox pos-done-inv"><b>La venta está hecha, pero la factura quedó {done.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}.</b><small>{done.invoice.error ? done.invoice.error + ' · ' : ''}No cobres de nuevo: corregila o reenviala desde Facturación.</small></div>)
+          : <p className="muted">Ticket sin factura</p>}
+        <div>
+          {done.invoice?.cdc ? <button onClick={() => openKude(done.invoice.id).catch((e) => toast(e.message, true))}><Icon name="print" size={16} /> Imprimir factura</button>
+            : done.invoice ? <button onClick={() => navigate(`/facturacion?open=${done.invoice.id}`)}>Ver factura</button>
+            : <button onClick={() => { try { printTicket(done, shop) } catch (e: any) { toast(e.message, true) } }}><Icon name="print" size={16} /> Imprimir ticket</button>}
+          <button className="primary" autoFocus onClick={() => setDone(null)}>Nueva venta</button>
+        </div>
+      </div></div>}
       {confirmCancel && <div className="pos-dialog-backdrop"><div className="pos-dialog card" role="dialog" aria-modal="true" aria-labelledby="pos-cancel-title"><span className="pos-dialog-icon"><Icon name="trash" size={23} /></span><h2 id="pos-cancel-title">¿Cancelar esta venta?</h2><p>Se quitarán los {units} {units === 1 ? 'producto' : 'productos'} del carrito y los importes cargados. La venta todavía no fue registrada.</p><div><button ref={cancelBack} onClick={() => { setConfirmCancel(false); cancelTrigger.current?.focus() }}>Seguir vendiendo</button><button className="danger" onClick={() => { reset(); toast('Venta actual cancelada') }}>Sí, cancelar venta</button></div></div></div>}
       {cart.length > 0 && !cartInView && <button type="button" className="pos-bar" onClick={() => document.getElementById('cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}><span>{units} {units === 1 ? 'artículo' : 'artículos'}</span><b>{gs(total)}</b><span>Ver carrito ›</span></button>}
     </>

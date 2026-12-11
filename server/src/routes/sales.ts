@@ -202,6 +202,13 @@ export async function voidSale(db: Db, id: number, user: { id: number }, reason:
 }
 
 // Factura vigente de una venta (la última no cancelada).
+// Datos de la factura que el POS muestra tras cobrar (número, estado, a nombre de quién).
+async function saleInvoiceSummary(q: Db | Tx, saleId: number) {
+  const { rows } = await q.query(`SELECT id, kind, number, provider_number, status, cdc, error, customer_name, customer_ruc FROM invoices
+    WHERE sale_id = $1 AND kind = 'invoice' AND status <> 'cancelled' ORDER BY id DESC LIMIT 1`, [saleId])
+  return rows[0] ?? null
+}
+
 export async function activeInvoice(q: Db | Tx, saleId: number) {
   const { rows } = await q.query(`SELECT * FROM invoices WHERE sale_id = $1 AND kind = 'invoice' AND status <> 'cancelled' ORDER BY id DESC LIMIT 1`, [saleId])
   return rows[0] as any | undefined
@@ -328,8 +335,10 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
     const b = saleBody.parse(req.body)
     const user = req.user!
     const existing = async () => b.idempotencyKey ? (await db.query('SELECT * FROM sales WHERE user_id = $1 AND idempotency_key = $2', [user.id, b.idempotencyKey])).rows[0] : undefined
+    // Reintento de una venta ya registrada (doble toque, señal que se cortó): devuelve la misma venta con su factura,
+    // así la pantalla muestra «Factura a…» e «Imprimir factura» en vez de parecer un ticket.
     const dup = await existing()
-    if (dup) return reply.code(200).send({ ...dup, duplicate: true })
+    if (dup) return reply.code(200).send({ ...dup, invoice: await saleInvoiceSummary(db, dup.id), duplicate: true })
     let created: { sale: any; invoiceId: number | null }
     try { created = await withTx(db, async (tx) => {
       const session = await openSession(tx, user.id)
@@ -493,13 +502,24 @@ export function salesRoutes(app: FastifyInstance, db: Db) {
       return { sale: s[0], invoiceId }
     }) } catch (e: any) {
       // Dos envíos simultáneos de la misma venta: gana uno y el otro devuelve la venta ya registrada.
-      if (e.code === '23505' && String(e.constraint ?? e.message).includes('sales_idem')) { const again = await existing(); if (again) return reply.code(200).send({ ...again, duplicate: true }) }
+      if (e.code === '23505' && String(e.constraint ?? e.message).includes('sales_idem')) { const again = await existing(); if (again) return reply.code(200).send({ ...again, invoice: await saleInvoiceSummary(db, again.id), duplicate: true }) }
       throw e
     }
     const { sale, invoiceId } = created
     let invoice = null
-    if (invoiceId) { await submitInvoice(db, invoiceId); invoice = (await db.query('SELECT id, kind, number, provider_number, status, cdc, error, customer_name, customer_ruc FROM invoices WHERE id = $1', [invoiceId])).rows[0] ?? null }
+    if (invoiceId) { await submitInvoice(db, invoiceId); invoice = await saleInvoiceSummary(db, sale.id) }
     return reply.code(201).send({ ...sale, invoice })
+  })
+
+  // ¿Llegó esta venta? El POS guarda la clave antes de cobrar; si la respuesta no volvió (señal cortada, app cerrada)
+  // pregunta acá y le dice al cajero con certeza si la venta y la factura quedaron registradas, sin volver a cobrar.
+  app.get('/sales/by-key/:key', async (req) => {
+    requirePerm(req, 'pos.sell')
+    const key = String((req.params as any).key ?? '')
+    if (key.length < 8 || key.length > 80) throw new HttpError(400, 'Clave inválida')
+    const sale = (await db.query('SELECT * FROM sales WHERE user_id = $1 AND idempotency_key = $2', [req.user!.id, key])).rows[0]
+    if (!sale) return { found: false }
+    return { found: true, sale: { ...sale, invoice: await saleInvoiceSummary(db, sale.id) } }
   })
 
   app.get('/sales', async (req) => {
