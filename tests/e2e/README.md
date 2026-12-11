@@ -12,6 +12,8 @@ node crawl.mjs                    # todas las pantallas y pestañas: errores JS/
 node fuzz-get.mjs                 # GET de todas las rutas con filtros vacíos/inválidos: ningún 500 (get-routes.txt: grep de `.get('` en server/src)
 node formfuzz.mjs                 # abre y envía todos los formularios "Nuevo…"
 node pos-cobro-e2e.mjs            # cobro con factura: señal lenta/cortada, doble toque, app cerrada (sin duplicar)
-node pos-e2e.mjs / store-e2e.mjs / orders-e2e.mjs / purch-e2e.mjs / money-api.mjs / roles-e2e.mjs / acct-e2e.mjs
+node store-e2e.mjs <foto.jpg>    # imprime «pedidos: retiro contraentrega transferencia»
+node orders-e2e.mjs <retiro> <contraentrega> <transferencia>
+node pos-e2e.mjs / purch-e2e.mjs / money-api.mjs / roles-e2e.mjs / acct-e2e.mjs
 node ui-uso.mjs <dir> <foto.jpg>  # producto con foto de 10 MB y montos tecleados dígito a dígito
 ```
