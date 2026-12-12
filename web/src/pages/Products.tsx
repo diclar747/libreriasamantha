@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, gs, useApp } from '../api'
 import { Scanner } from '../components/Scanner'
@@ -41,20 +41,35 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
   const hist = useQuery<any>(id && tab === 'historial' ? `/products/${id}/history` : null)
   const detail = useQuery<any>(id ? `/products/${id}` : null)
 
+  // El formulario se carga UNA sola vez por producto. Recargar el detalle (al agregar, cambiar u ordenar fotos) solo
+  // actualiza la galería: antes volvía a cargar todo el formulario y borraba en silencio el costo y el precio recién tecleados.
+  const loadedFor = useRef<number | null | undefined>(undefined)
+  const baseline = useRef<string | null>(null)
   useEffect(() => {
-    if (!id) { setF({ ...EMPTY }); return }
-    if (detail.data) setF({ ...EMPTY, ...Object.fromEntries(Object.entries(detail.data).map(([k, v]) => [k, v ?? (typeof (EMPTY as any)[k] === 'string' ? '' : v)])), supplierIds: detail.data.suppliers?.map((s: any) => s.supplier_id) ?? [], preferredSupplierId: detail.data.suppliers?.find((s: any) => s.preferred)?.supplier_id ?? null })
+    if (loadedFor.current === id) return
+    if (!id) { const blank = { ...EMPTY }; setF(blank); baseline.current = JSON.stringify(blank); loadedFor.current = id; return }
+    if (!detail.data || detail.data.id !== id) return
+    const loaded = { ...EMPTY, ...Object.fromEntries(Object.entries(detail.data).map(([k, v]) => [k, v ?? (typeof (EMPTY as any)[k] === 'string' ? '' : v)])), supplierIds: detail.data.suppliers?.map((s: any) => s.supplier_id) ?? [], preferredSupplierId: detail.data.suppliers?.find((s: any) => s.preferred)?.supplier_id ?? null }
+    setF(loaded); baseline.current = JSON.stringify(loaded); loadedFor.current = id
   }, [id, detail.data])
+  const ask = useAsk()
   // calculadora: costo / margen / precio con desglose de IVA
   useEffect(() => {
     if (!f || !canCost) return
     const t = setTimeout(() => api('/products/price-calc', { body: { cost: f.cost, cost_includes_vat: f.cost_includes_vat, tax_rate: f.tax_rate, price: f.price || undefined, markup_pct: f.price ? undefined : f.markup_pct ?? undefined } }).then(setCalc).catch(() => setCalc(null)), 250)
     return () => clearTimeout(t)
   }, [f?.cost, f?.cost_includes_vat, f?.tax_rate, f?.price, f?.markup_pct])
+  const dirty = !!f && ((baseline.current !== null && JSON.stringify(f) !== baseline.current) || pending.length > 0)
+  // Cerrar con cambios sin guardar (X, Cancelar, tocar afuera, tecla Esc) pregunta antes: nada se pierde sin avisar.
+  const close = async () => {
+    if (saving) return
+    if (dirty && !(await ask({ title: 'Hay cambios sin guardar: ¿salir y perderlos?', confirm: 'Salir sin guardar', danger: true }))) return
+    onClose()
+  }
   if (!f) return <Modal title="Producto" onClose={onClose}><p className="muted">Cargando…</p></Modal>
 
   const set = (k: string, v?: any) => (e: any) => setF({ ...f, [k]: v !== undefined ? v : e.target.type === 'checkbox' ? e.target.checked : e.target.value })
-  const applyMarkup = (m: number | null) => { if (m == null) { setF({ ...f, markup_pct: null }); return } api('/products/price-calc', { body: { cost: f.cost, cost_includes_vat: f.cost_includes_vat, tax_rate: f.tax_rate, markup_pct: m } }).then((r) => setF({ ...f, markup_pct: m, price: r.price })).catch(() => {}) }
+  const applyMarkup = (m: number | null) => { if (m == null) { setF({ ...f, markup_pct: null }); return } api('/products/price-calc', { body: { cost: f.cost, cost_includes_vat: f.cost_includes_vat, tax_rate: f.tax_rate, markup_pct: m } }).then((r) => setF((c: any) => (c.markup_pct === m ? { ...c, price: r.price } : c))).catch(() => {}); setF({ ...f, markup_pct: m }) }
 
   async function save(confirmBelowCost = false) {
     if (saving) return
@@ -100,7 +115,7 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
   const catList = facets.data?.categories ?? []
 
   return (
-    <Modal title={id ? `Editar: ${f.name || 'producto'}` : 'Nuevo producto'} onClose={onClose} wide="xl" footer={<><button onClick={onClose}>Cancelar</button><button className="primary" disabled={saving} onClick={() => save(false)}>{saving ? 'Guardando…' : 'Guardar'}</button></>}>
+    <Modal title={id ? `Editar: ${f.name || 'producto'}` : 'Nuevo producto'} onClose={close} wide="xl" footer={<><button onClick={close}>Cancelar</button><button className="primary" disabled={saving} onClick={() => save(false)}>{saving ? 'Guardando…' : 'Guardar'}</button></>}>
       <Tabs value={tab} onChange={setTab} tabs={[['datos', 'Datos'], ['precios', 'Precios e IVA'], ['oferta', 'Oferta'], ['imagenes', 'Imágenes', (id ? imgs.length : pending.length) || undefined], ['proveedores', 'Proveedores'], ...(id ? [['historial', 'Historial'] as ['historial', string]] : [])]} />
       {errs && <div className="errbox">{errs}</div>}
       {needConfirm && <div className="warnbox">El precio (o la oferta) queda <b>por debajo del costo</b>. <button className="small" disabled={saving} onClick={() => { setNeedConfirm(false); save(true) }}>Guardar igual</button></div>}
@@ -127,7 +142,7 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
                 <div className="with-btn"><input value={f[k]} onChange={set(k)} inputMode={k === 'qr_code' ? 'text' : 'numeric'} /><button type="button" title="Escanear con la cámara" aria-label="Escanear con la cámara" onClick={() => setScan(k)}>📷</button></div>
               </Field>
             ))}
-            {id && !f.barcode && <div className="fgrid-action"><button type="button" onClick={async () => { try { const r = await api(`/products/${id}/generate-barcode`, { method: 'POST', body: {} }); setF({ ...f, barcode: r.barcode }); toast('Código interno generado') } catch (e: any) { toast(e.message, true) } }}>Generar código de barras</button></div>}
+            {id && !f.barcode && <div className="fgrid-action"><button type="button" onClick={async () => { try { const r = await api(`/products/${id}/generate-barcode`, { method: 'POST', body: {} }); setF((c: any) => ({ ...c, barcode: r.barcode })); toast('Código interno generado') } catch (e: any) { toast(e.message, true) } }}>Generar código de barras</button></div>}
           </div>
         </section>
 

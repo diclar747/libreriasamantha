@@ -16,4 +16,5 @@ node store-e2e.mjs <foto.jpg>    # imprime «pedidos: retiro contraentrega trans
 node orders-e2e.mjs <retiro> <contraentrega> <transferencia>
 node pos-e2e.mjs / purch-e2e.mjs / money-api.mjs / roles-e2e.mjs / acct-e2e.mjs
 node ui-uso.mjs <dir> <foto.jpg>  # producto con foto de 10 MB y montos tecleados dígito a dígito
+node product-edit-e2e.mjs <foto>  # editar precio/costo y tocar fotos o cerrar sin querer: nada se pierde
 ```
