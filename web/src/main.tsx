@@ -169,8 +169,9 @@ function Shell() {
   const install = useInstall()
   const { pathname } = useLocation()
   const [sheet, setSheet] = useState(false)
-  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('samantha.nav') === '1' } catch { return false } })
-  const toggleNav = () => setCollapsed((c) => { try { localStorage.setItem('samantha.nav', c ? '0' : '1') } catch { /* sin almacenamiento */ } return !c })
+  // Menú lateral minimizado por defecto (solo íconos): más espacio para el POS y las listas. Si alguien lo expande, se recuerda.
+  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('samantha.nav.v2') !== '0' } catch { return true } })
+  const toggleNav = () => setCollapsed((c) => { try { localStorage.setItem('samantha.nav.v2', c ? '0' : '1') } catch { /* sin almacenamiento */ } return !c })
   const [profile, setProfile] = useState<any>(null)
   useResponsiveTables()
   useEffect(() => { setSheet(false); window.scrollTo(0, 0) }, [pathname])
