@@ -44,6 +44,8 @@ const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim())
 const isTouch = () => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
 // En el celular se dibujan menos productos de una vez (200 fichas con foto ponen lento a un teléfono sencillo).
 const PHONE_TILES = 40
+// La foto del catálogo y del carrito es chiquita: se pide la miniatura (≈4 KB) en lugar de la mediana (≈22 KB).
+const thumbUrl = (u: string) => u.replace(/([?&]s=)md\b/, '$1thumb')
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
 // Ticket simple de la venta (no es factura): 80 mm, se abre listo para imprimir.
@@ -115,6 +117,7 @@ export default function Pos() {
   const [cashOpen, setCashOpen] = useState<boolean | null>(null)
   const [last, setLast] = useState<any>(null)
   const [held, setHeld] = useState<any[]>([])
+  const [pendOpen, setPendOpen] = useState<null | 'held' | 'ready'>(null) // suspendidas / impresiones: en una ventana, no debajo del catálogo
   const [wo, setWo] = useState<any>(null)
   const [ready, setReady] = useState<any[]>([])
   const [busy, setBusy] = useState(false)
@@ -440,13 +443,16 @@ export default function Pos() {
         <div className="pos-left">
           {last && <div className="pos-last-bar" role="status"><span className="pill ok">Última venta {last.number} · {gs(last.total)}{last.change_given > 0 && ` · vuelto ${gs(last.change_given)}`}</span>{last.shipment && Number(last.credit_amount) > 0 && <span className="pill warn">Envío · pendiente de cobro {gs(last.credit_amount)}</span>}{!last.invoice && <span className="pos-last-receptor">Ticket <b>sin factura</b></span>}{!last.invoice && <button className="primary small" onClick={() => { try { printTicket(last, shop) } catch (e: any) { toast(e.message, true) } }}>🧾 Imprimir ticket</button>}{last.invoice && <span className="pos-last-receptor" title="A nombre de quién salió la factura">Factura a: <b>{last.invoice.customer_ruc ? `${last.invoice.customer_name} · ${last.invoice.customer_ruc}` : 'Consumidor final (sin nombre)'}</b></span>}{last.invoice?.cdc && <button className="primary small" onClick={() => openKude(last.invoice.id).catch((e) => toast(e.message, true))}>🖨 Imprimir factura</button>}{last.invoice && last.invoice.status !== 'approved' && <Link className="pill warn" title={last.invoice.error || ''} to={`/facturacion?open=${last.invoice.id}`}>factura {last.invoice.status === 'rejected' ? 'rechazada' : 'pendiente'}</Link>}{last.shipment && Number(last.credit_amount) > 0 && <Link to="/sales?pending=1">Pendientes de cobro</Link>}<Link to="/sales">{['owner', 'admin'].includes(user?.role ?? '') ? 'Ver o anular venta' : 'Ver venta'}</Link>{last.invoice && <Link to={`/facturacion?open=${last.invoice.id}`}>Ver factura</Link>}<button type="button" className="pos-last-close" aria-label="Ocultar última venta" onClick={() => setLast(null)}>×</button></div>}
           <section className="card pos-catalog" aria-label="Catálogo de productos">
-            <div className="pos-section-heading"><div><span className="pos-kicker">SELECCIONÁ PRODUCTOS</span><h2>Catálogo</h2></div><span className="pos-catalog-count">{results.length} disponibles para elegir</span></div>
+            <div className="pos-section-heading"><div><span className="pos-kicker">SELECCIONÁ PRODUCTOS</span><h2>Catálogo</h2></div><div className="pos-heading-side">
+              {held.length > 0 && <button type="button" className="small pos-pend-btn" onClick={() => setPendOpen('held')}>Suspendidas y presupuestos <b>{held.length}</b></button>}
+              {ready.length > 0 && !wo && <button type="button" className="small pos-pend-btn" onClick={() => setPendOpen('ready')}>Impresiones listas <b>{ready.length}</b></button>}
+              <span className="pos-catalog-count">{results.length} disponibles para elegir</span></div></div>
             <div className="pos-search"><Icon name="search" size={19} /><input ref={input} autoFocus={!isTouch()} enterKeyHint="search" aria-label="Buscar productos" placeholder="Buscar por nombre, código o escanear código de barras…" value={q}
               onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && onEnter()} /><button type="button" className="small" onClick={() => setCam('single')} title="Escanear con la cámara de esta pantalla" aria-label="Escanear con la cámara">📷</button><button type="button" className="small" onClick={linkPhone} title="Usar el celular como lector" aria-label="Usar el celular como lector">📱</button></div>
             <div className="results pos-results">
               {(isTouch() ? results.slice(0, tileLimit) : results).map((p) => (
                 <button key={p.id} className="tile pos-product" onClick={() => { add(p); if (p.kind === 'product' && p.available <= 0) toast(`+1 ${p.name} · sin stock, se vende igual`, true) }} aria-label={`${p.name}, ${gs(p.sell_price ?? p.price)}. Agregar al carrito`}>
-                  <span className="pos-product-visual">{p.image_url ? <img src={p.image_url} alt="" loading="lazy" /> : <Icon name={productIcon(p.name, p.kind === 'service')} size={29} />}</span>
+                  <span className="pos-product-visual">{p.image_url ? <img src={thumbUrl(p.image_url)} alt="" loading="lazy" decoding="async" /> : <Icon name={productIcon(p.name, p.kind === 'service')} size={29} />}</span>
                   <span className="pos-product-body"><span className="pos-product-name">{p.name}</span><span className="pos-product-code">{p.code}</span><span className="pos-product-bottom"><strong>{gs(p.sell_price ?? p.price)}{p.on_offer && <s className="muted" style={{ marginLeft: 6, fontWeight: 400, fontSize: 12 }}>{gs(p.price)}</s>}</strong>{p.kind === 'product' && <small className={p.available <= p.min_stock ? 'low' : ''}>{p.available} disp.</small>}</span></span>
                   <span className="pos-product-add" aria-hidden="true"><Icon name="plus" size={16} /></span>
                 </button>
@@ -455,21 +461,21 @@ export default function Pos() {
             {isTouch() && results.length > tileLimit && <button type="button" className="pos-more" onClick={() => setTileLimit((n) => n + PHONE_TILES)}>Ver más productos ({results.length - tileLimit})</button>}
             {!results.length && <p className="pos-no-results muted">No hay productos con esa búsqueda.</p>}
           </section>
-          {ready.length > 0 && !wo && (
-            <div className="card pos-extra">
-              <h2>Trabajos de impresión listos para entregar</h2>
-              {ready.map((w) => <div key={w.id} className="row" style={{ justifyContent: 'space-between', padding: '4px 0' }}>
-                <span><b>{w.number}</b> {w.customer_name} · {w.description} · {gs(w.price)}{Number(w.deposit) > 0 && <span className="pill ok" style={{ marginLeft: 6 }}>anticipo {gs(w.deposit)}</span>}</span>
-                <button onClick={() => loadWorkOrder(w)} disabled={!!cart.length || busy}>Cobrar</button></div>)}
-            </div>
-          )}
-          {held.length > 0 && (
-            <div className="card pos-extra">
-              <h2>Suspendidas y presupuestos</h2>
-              {held.map((h) => <div key={h.id} className="row" style={{ justifyContent: 'space-between', padding: '4px 0' }}>
+          {pendOpen === 'held' && held.length > 0 && (
+            <Modal title="Suspendidas y presupuestos" onClose={() => setPendOpen(null)}>
+              {!!cart.length && <div className="warnbox">Terminá o cancelá la venta actual para retomar otra.</div>}
+              {held.map((h) => <div key={h.id} className="row pos-pend-row">
                 <span><span className="pill">{h.kind === 'quote' ? 'Presupuesto' : 'Suspendida'}</span> {h.label}</span>
-                <button onClick={() => resume(h)} disabled={!!cart.length || busy}>Retomar</button></div>)}
-            </div>
+                <button onClick={() => { setPendOpen(null); resume(h) }} disabled={!!cart.length || busy}>Retomar</button></div>)}
+            </Modal>
+          )}
+          {pendOpen === 'ready' && ready.length > 0 && !wo && (
+            <Modal title="Trabajos de impresión listos para entregar" onClose={() => setPendOpen(null)}>
+              {!!cart.length && <div className="warnbox">Terminá o cancelá la venta actual para cobrar un trabajo.</div>}
+              {ready.map((w) => <div key={w.id} className="row pos-pend-row">
+                <span><b>{w.number}</b> {w.customer_name} · {w.description} · {gs(w.price)}{Number(w.deposit) > 0 && <span className="pill ok" style={{ marginLeft: 6 }}>anticipo {gs(w.deposit)}</span>}</span>
+                <button onClick={() => { setPendOpen(null); loadWorkOrder(w) }} disabled={!!cart.length || busy}>Cobrar</button></div>)}
+            </Modal>
           )}
         </div>
         <section className="card pos-cart" id="cart" aria-label="Venta actual">
@@ -477,7 +483,7 @@ export default function Pos() {
           <div className="pos-cart-items">
             {cart.map((line) => (
               <div className="pos-cart-line" key={line.id}>
-                <span className="pos-cart-thumb">{line.image_url ? <img src={line.image_url} alt="" /> : <Icon name={productIcon(line.name, line.service)} size={21} />}</span>
+                <span className="pos-cart-thumb">{line.image_url ? <img src={thumbUrl(line.image_url)} alt="" decoding="async" /> : <Icon name={productIcon(line.name, line.service)} size={21} />}</span>
                 <div className="pos-line-main"><b>{line.name}</b><small>{gs(line.price)} por unidad{!line.service && line.available !== null && line.available <= 0 && <span className="pill bad" style={{ marginLeft: 6 }}>sin stock</span>}{line.promo && <span className="pill ok" style={{ marginLeft: 6 }}>{line.promo}</span>}{line.discount > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>desc. {gs(line.discount)}</span>}</small>
                   {line.taxRate !== undefined && <div className="pos-line-tax">
                     <select className={'pos-tax-select tax-' + line.taxRate} value={line.taxRate} onChange={(e) => setLineTax(line.id, Number(e.target.value))} aria-label={`IVA de ${line.name}`} title="IVA de este producto en la factura">

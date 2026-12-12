@@ -191,18 +191,19 @@ export function imageRoutes(app: FastifyInstance, db: Db) {
   app.get('/img/:id', async (req, reply) => {
     const id = Number((req.params as any).id)
     const s = ((req.query as any).s as keyof typeof SIZES) in SIZES ? ((req.query as any).s as keyof typeof SIZES) : 'full'
-    const { rows } = await db.query('SELECT data, size, created_at FROM product_images WHERE id = $1', [id])
-    if (!rows[0]) throw new HttpError(404, 'Imagen no encontrada')
-    let out: Buffer = rows[0].data
-    if (s !== 'full') {
-      const key = `${id}:${s}`
-      let c = thumbCache.get(key)
-      if (!c) {
-        c = await sharp(rows[0].data).resize({ width: SIZES[s], height: SIZES[s], fit: 'inside', withoutEnlargement: true }).webp({ quality: 78 }).toBuffer()
-        if (thumbCache.size > 400) thumbCache.delete(thumbCache.keys().next().value!)
-        thumbCache.set(key, c)
+    // Miniatura ya preparada: se responde sin leer la foto original de la base (el POS pide decenas por búsqueda).
+    const key = `${id}:${s}`
+    let out = s !== 'full' ? thumbCache.get(key) : undefined
+    if (!out) {
+      const { rows } = await db.query('SELECT data FROM product_images WHERE id = $1', [id])
+      if (!rows[0]) throw new HttpError(404, 'Imagen no encontrada')
+      out = rows[0].data as Buffer
+      if (s !== 'full') {
+        out = await sharp(out).resize({ width: SIZES[s], height: SIZES[s], fit: 'inside', withoutEnlargement: true }).webp({ quality: 78 }).toBuffer()
+        // Miniaturas ≈4 KB y medianas ≈22 KB: 3000 entradas entran holgadas en memoria (todo el catálogo en ambos tamaños).
+        if (thumbCache.size >= 3000) thumbCache.delete(thumbCache.keys().next().value!)
+        thumbCache.set(key, out)
       }
-      out = c
     }
     return reply.header('Cache-Control', 'public, max-age=604800, immutable').type('image/webp').send(out)
   })
