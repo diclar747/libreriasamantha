@@ -435,6 +435,7 @@ export default function Pos() {
   }
 
   const units = cart.reduce((s, l) => s + l.qty, 0)
+  const narrow = typeof window !== 'undefined' && window.innerWidth < 420
   if (cashOpen === false) return <div className="card"><h1>Caja cerrada</h1><p className="muted">Abrí la caja en la sección <b>Caja</b> para empezar a vender.</p></div>
 
   return (
@@ -484,16 +485,23 @@ export default function Pos() {
             {cart.map((line) => (
               <div className="pos-cart-line" key={line.id}>
                 <span className="pos-cart-thumb">{line.image_url ? <img src={thumbUrl(line.image_url)} alt="" decoding="async" /> : <Icon name={productIcon(line.name, line.service)} size={21} />}</span>
-                <div className="pos-line-main"><b>{line.name}</b><small>{gs(line.price)} por unidad{!line.service && line.available !== null && line.available <= 0 && <span className="pill bad" style={{ marginLeft: 6 }}>sin stock</span>}{line.promo && <span className="pill ok" style={{ marginLeft: 6 }}>{line.promo}</span>}{line.discount > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>desc. {gs(line.discount)}</span>}</small>
-                  {line.taxRate !== undefined && <div className="pos-line-tax">
-                    <select className={'pos-tax-select tax-' + line.taxRate} value={line.taxRate} onChange={(e) => setLineTax(line.id, Number(e.target.value))} aria-label={`IVA de ${line.name}`} title="IVA de este producto en la factura">
-                      <option value={0}>Exenta</option><option value={5}>IVA 5%</option><option value={10}>IVA 10%</option>
-                    </select>
-                    {line.taxRate !== line.productTax && <>{canEditProducts
-                      ? <button type="button" className="link small" onClick={() => saveTaxToProduct(line)}>Guardar en el producto</button>
-                      : <small className="muted">solo en esta venta</small>}</>}
-                  </div>}<div className="pos-stepper"><button onClick={() => changeQty(line.id, -1)} disabled={!!wo} aria-label={`Restar una unidad de ${line.name}`}><Icon name="minus" size={14} /></button><span aria-label={`${line.qty} unidades`}>{line.qty}</span><button onClick={() => changeQty(line.id, 1)} disabled={!!wo} aria-label={`Sumar una unidad de ${line.name}`}><Icon name="plus" size={14} /></button></div></div>
-                <div className="pos-line-end"><strong>{gs(line.price * line.qty - line.discount)}</strong><button onClick={() => setDisc({ id: line.id, name: line.name, base: line.price * line.qty, kind: 'pct', value: line.discount ? Math.round((line.discount / (line.price * line.qty)) * 100) : 0, reason: line.reason ?? '' })} aria-label={`Descuento a ${line.name}`} title="Descuento" disabled={!!wo}>%</button><button onClick={() => removeLine(line.id)} aria-label={`Quitar ${line.name}`} title="Quitar producto"><Icon name="trash" size={15} /></button></div>
+                <div className="pos-line-main"><b>{line.name}</b><small>{gs(line.price)} por unidad{!line.service && line.available !== null && line.available <= 0 && <span className="pill bad" style={{ marginLeft: 6 }}>sin stock</span>}{line.promo && <span className="pill ok" style={{ marginLeft: 6 }}>{line.promo}</span>}{line.discount > 0 && <span className="pill warn" style={{ marginLeft: 6 }}>desc. {gs(line.discount)}</span>}</small></div>
+                <strong className="pos-line-total">{gs(line.price * line.qty - line.discount)}</strong>
+                {/* Controles de la línea, todos en una fila y a la misma altura: IVA · cantidad · descuento · quitar */}
+                <div className="pos-line-controls">
+                  {line.taxRate !== undefined && <select className={'pos-tax-select tax-' + line.taxRate} value={line.taxRate} onChange={(e) => setLineTax(line.id, Number(e.target.value))} aria-label={`IVA de ${line.name}`} title="IVA de este producto en la factura">
+                    {/* En el celular el texto corto entra junto a la cantidad sin cortarse */}
+                    <option value={0}>Exenta</option><option value={5}>{narrow ? '5%' : 'IVA 5%'}</option><option value={10}>{narrow ? '10%' : 'IVA 10%'}</option>
+                  </select>}
+                  <div className="pos-stepper"><button onClick={() => changeQty(line.id, -1)} disabled={!!wo} aria-label={`Restar una unidad de ${line.name}`}><Icon name="minus" size={14} /></button><span aria-label={`${line.qty} unidades`}>{line.qty}</span><button onClick={() => changeQty(line.id, 1)} disabled={!!wo} aria-label={`Sumar una unidad de ${line.name}`}><Icon name="plus" size={14} /></button></div>
+                  <div className="pos-line-actions">
+                    <button className={line.discount > 0 ? 'on' : ''} onClick={() => setDisc({ id: line.id, name: line.name, base: line.price * line.qty, kind: 'pct', value: line.discount ? Math.round((line.discount / (line.price * line.qty)) * 100) : 0, reason: line.reason ?? '' })} aria-label={`Descuento a ${line.name}`} title="Descuento" disabled={!!wo}>%</button>
+                    <button className="danger-ghost" onClick={() => removeLine(line.id)} aria-label={`Quitar ${line.name}`} title="Quitar producto"><Icon name="trash" size={15} /></button>
+                  </div>
+                </div>
+                {line.taxRate !== undefined && line.taxRate !== line.productTax && <div className="pos-line-note">{canEditProducts
+                  ? <>IVA cambiado solo en esta venta · <button type="button" className="link small" onClick={() => saveTaxToProduct(line)}>Guardar en el producto</button></>
+                  : <small className="muted">IVA cambiado solo en esta venta</small>}</div>}
               </div>
             ))}
             {!cart.length && <div className="pos-empty"><span><Icon name="bag" size={34} /></span><b>Tu carrito está vacío</b><p>Elegí un producto del catálogo para empezar una venta.</p></div>}

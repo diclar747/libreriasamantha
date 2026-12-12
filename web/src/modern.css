@@ -551,3 +551,54 @@ button.pos-bar { border: 0; font: inherit; text-align: left; cursor: pointer; }
 .pos-pend-btn b { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--brand); color: #fff; font-size: 11px; text-align: center; }
 .pos-pend-row { justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .pos-pend-row:last-child { border-bottom: 0; }
+
+/* Línea del carrito: arriba foto · nombre · total; abajo, en UNA fila alineada: IVA · cantidad · descuento · quitar. */
+.pos-cart-line { grid-template-columns: 44px minmax(0, 1fr) auto; align-items: start; column-gap: 12px; row-gap: 9px; }
+.pos-cart-line .pos-cart-thumb { grid-row: span 2; width: 44px; height: 44px; }
+.pos-line-total { color: var(--text); font-size: 13px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pos-line-controls { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pos-line-controls .pos-tax-select { height: 32px; min-height: 32px; padding: 0 26px 0 10px; }
+.pos-line-controls .pos-stepper { margin-top: 0; height: 32px; }
+.pos-line-controls .pos-stepper button { width: 32px; height: 30px; }
+.pos-line-controls .pos-stepper span { min-width: 30px; font-size: 13px; }
+.pos-line-actions { display: flex; gap: 4px; margin-left: auto; }
+.pos-line-actions button { display: grid; place-items: center; width: 32px; height: 32px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 9px; color: var(--muted); background: var(--surface); font-weight: 800; }
+.pos-line-actions button:hover:not(:disabled) { color: var(--brand-text); border-color: var(--brand); }
+.pos-line-actions button.on { color: #9a6a00; border-color: #f0d9a8; background: #fff8eb; }
+.pos-line-actions .danger-ghost:hover:not(:disabled) { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.pos-line-note { grid-column: 2 / -1; font-size: 11px; color: var(--muted); }
+.pos-line-note .link { padding: 0; min-height: 0; font-size: 11px; }
+/* Pantallas táctiles: controles más grandes pero en la misma fila. */
+@media (pointer: coarse), (max-width: 900px) {
+  .pos-line-controls { gap: 8px; }
+  .pos-line-controls .pos-tax-select { height: 38px; min-height: 38px; font-size: 14px; }
+  .pos-line-controls .pos-stepper { height: 38px; }
+  .pos-line-controls .pos-stepper button { width: 38px; height: 36px; }
+  .pos-line-controls .pos-stepper span { min-width: 32px; font-size: 14px; }
+  .pos-line-actions button { width: 38px; height: 38px; }
+  .pos-line-total { font-size: 14px; }
+}
+
+/* Escritorio: catálogo en 4 columnas y un carrito más ancho para que la venta se lea cómoda. */
+@media (min-width: 1200px) {
+  .pos-modern { grid-template-columns: minmax(0, 1fr) clamp(400px, 34%, 520px); }
+}
+/* Computadora: como máximo 4 columnas (menos si la pantalla es angosta, nunca tarjetas aplastadas). */
+@media (min-width: 951px) {
+  .pos-results { grid-template-columns: repeat(auto-fill, minmax(max(148px, calc((100% - 36px) / 4)), 1fr)); }
+}
+.pos-line-controls .pos-tax-select { width: auto; flex: 0 0 auto; }
+.pos-line-controls .pos-stepper { flex: 0 0 auto; }
+/* Carrito angosto (celular, tablet, notebook chica): los controles usan todo el ancho de la línea, debajo de la foto,
+   para que entren en una fila sin apretarse. Se mide el ancho del carrito, no el de la pantalla. */
+.pos-cart-items { container-type: inline-size; }
+@container (max-width: 380px) {
+  .pos-cart-line .pos-cart-thumb { grid-row: auto; }
+  .pos-line-controls, .pos-line-note { grid-column: 1 / -1; }
+  .pos-line-controls { gap: 6px; }
+  .pos-line-controls .pos-tax-select { flex: 0 1 auto; min-width: 0; padding: 0 20px 0 9px; background-position: right 6px center; }
+  .pos-line-actions button { width: 36px; }
+  .pos-line-controls .pos-stepper button { width: 33px; }
+  .pos-line-controls .pos-stepper span { min-width: 26px; }
+  .pos-line-controls .pos-tax-select { font-size: 13px; }
+}
