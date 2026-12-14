@@ -532,19 +532,25 @@ export function catalogRoutes(app: FastifyInstance, db: Db) {
   // Ajuste de stock con motivo obligatorio (inventario físico, daños, etc.)
   app.post('/stock/adjust', async (req) => {
     requirePerm(req, 'stock.adjust')
-    const b = z.object({ productId: z.number().int(), delta: z.number().int().refine((n) => n !== 0, 'El ajuste no puede ser cero'), reason: z.string().min(3), initial: z.boolean().default(false) }).parse(req.body)
+    // delta: suma o resta unidades. count: la cantidad contada que hay físicamente;
+    // la diferencia se calcula acá con el producto bloqueado, así una venta en el
+    // mismo momento no se pisa.
+    const b = z.object({ productId: z.number().int(), delta: z.number().int().refine((n) => n !== 0, 'El ajuste no puede ser cero').optional(), count: z.number().int().min(0, 'La cantidad contada no puede ser negativa').optional(), reason: z.string().min(3), initial: z.boolean().default(false) })
+      .refine((x) => (x.delta === undefined) !== (x.count === undefined), 'Indicá la cantidad contada o cuánto sumar/restar').parse(req.body)
     return withTx(db, async (tx) => {
       const { rows } = await tx.query('SELECT stock, reserved, kind, cost, cost_includes_vat, tax_rate FROM products WHERE id = $1 FOR UPDATE', [b.productId])
       if (!rows[0]) throw new HttpError(404, 'Producto no encontrado')
       if (rows[0].kind === 'service') throw new HttpError(400, 'Los servicios no tienen stock')
-      if (rows[0].stock + b.delta < rows[0].reserved) throw new HttpError(409, 'El stock quedaría por debajo de lo reservado')
-      const m = await moveStock(tx, { productId: b.productId, delta: b.delta, type: b.initial ? 'opening' : 'adjustment', reason: b.reason, userId: req.user!.id, unitCost: rows[0].cost, refType: 'adjustment', refId: b.productId })
-      const value = Math.abs(b.delta) * netCost(Number(rows[0].cost), rows[0].cost_includes_vat, rows[0].tax_rate)
+      const delta = b.count !== undefined ? b.count - rows[0].stock : b.delta!
+      if (delta === 0) return { stock: rows[0].stock, before: rows[0].stock, unchanged: true }
+      if (rows[0].stock + delta < rows[0].reserved) throw new HttpError(409, `El stock quedaría por debajo de lo reservado (${rows[0].reserved} apartadas en pedidos)`)
+      const m = await moveStock(tx, { productId: b.productId, delta, type: b.initial ? 'opening' : b.count !== undefined ? 'count' : 'adjustment', reason: b.reason, userId: req.user!.id, unitCost: rows[0].cost, refType: 'adjustment', refId: b.productId })
+      const value = Math.abs(delta) * netCost(Number(rows[0].cost), rows[0].cost_includes_vat, rows[0].tax_rate)
       await post(tx, { description: `Ajuste de inventario: ${b.reason}`, refType: 'stock_adjustment', refId: b.productId, userId: req.user!.id,
-        lines: b.delta > 0 ? [{ code: ACC.inventory, debit: value }, { code: b.initial ? ACC.capital : ACC.adjustments, credit: value }]
+        lines: delta > 0 ? [{ code: ACC.inventory, debit: value }, { code: b.initial ? ACC.capital : ACC.adjustments, credit: value }]
                           : [{ code: ACC.adjustments, debit: value }, { code: ACC.inventory, credit: value }] })
       await checkReplenishment(tx, [b.productId])
-      return { stock: m!.after, before: m!.before }
+      return { stock: m!.after, before: m!.before, delta }
     })
   })
 }

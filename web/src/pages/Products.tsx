@@ -23,6 +23,7 @@ const EMPTY = {
   sale_unit: 'unidad', purchase_unit: 'unidad', units_per_purchase: 1, cost: 0, cost_includes_vat: false, markup_pct: null, price: 0, price_includes_vat: true, wholesale_price: null, tax_rate: 10, min_stock: 0, location: '',
   online_visible: true, active: true, offer_enabled: false, offer_price: null, offer_pct: null, offer_start: '', offer_end: '', offer_channel: 'both', offer_label: '', initial_stock: 0, supplierIds: [] as number[], preferredSupplierId: null as number | null,
 }
+const MOVE_LABEL: Record<string, string> = { opening: 'Stock inicial', sale: 'Venta', purchase: 'Compra', adjustment: 'Ajuste', count: 'Conteo físico', return: 'Devolución de cliente', supplier_return: 'Devolución a proveedor', void: 'Anulación', online_sale: 'Venta online', transfer: 'Transferencia' }
 const STOCK_LABEL: Record<string, string> = { low: 'Stock bajo', out: 'Agotados', ok: 'Con stock normal' }
 
 function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number | null; onClose: () => void; onSaved: () => void; canCost: boolean; canPrice: boolean }) {
@@ -240,7 +241,7 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
           <tbody>{(hist.data?.prices ?? []).map((p: any) => <tr key={p.id}><td>{fmtDateTime(p.at)}</td><td>{{ cost: 'Costo', price: 'Precio', wholesale_price: 'Mayorista' }[p.field as string] ?? p.field}</td><td className="num">{gs(p.old_value)}</td><td className="num">{gs(p.new_value)}</td><td>{p.user_name}</td></tr>)}{!hist.data?.prices?.length && <EmptyRow cols={5} text="Sin cambios" />}</tbody></table></>}
         <h3>Modificaciones</h3><table><tbody>{(hist.data?.changes ?? []).map((c: any) => <tr key={c.id}><td>{fmtDateTime(c.at)}</td><td>{c.user_name}</td><td>{c.action.replace('product.', '')}</td><td>{Object.entries(c.detail?.changes ?? {}).map(([k, v]: any) => <div key={k}><b>{k}:</b> {String(v[0] ?? '—')} → {String(v[1] ?? '—')}</div>)}</td></tr>)}{!hist.data?.changes?.length && <EmptyRow cols={4} text="Sin modificaciones registradas" />}</tbody></table>
         <h3>Movimientos de stock</h3><table><thead><tr><th>Fecha</th><th>Tipo</th><th className="num">Cantidad</th><th className="num">Antes</th><th className="num">Después</th><th>Motivo</th><th>Usuario</th></tr></thead>
-          <tbody>{(hist.data?.movements ?? []).map((m: any) => <tr key={m.id}><td>{fmtDateTime(m.at)}</td><td>{m.type}</td><td className="num">{m.qty > 0 ? '+' : ''}{m.qty}</td><td className="num">{m.stock_before ?? '—'}</td><td className="num">{m.stock_after ?? '—'}</td><td>{m.reason ?? (m.ref_type ? `${m.ref_type} #${m.ref_id}` : '')}</td><td>{m.user_name}</td></tr>)}{!hist.data?.movements?.length && <EmptyRow cols={7} text="Sin movimientos" />}</tbody></table>
+          <tbody>{(hist.data?.movements ?? []).map((m: any) => <tr key={m.id}><td>{fmtDateTime(m.at)}</td><td>{MOVE_LABEL[m.type] ?? m.type}</td><td className="num">{m.qty > 0 ? '+' : ''}{m.qty}</td><td className="num">{m.stock_before ?? '—'}</td><td className="num">{m.stock_after ?? '—'}</td><td>{m.reason ?? (m.ref_type ? `${m.ref_type} #${m.ref_id}` : '')}</td><td>{m.user_name}</td></tr>)}{!hist.data?.movements?.length && <EmptyRow cols={7} text="Sin movimientos" />}</tbody></table>
       </div>}
 
       {scan && <Modal title="Escanear código" onClose={() => setScan(null)}><Scanner hint="Apuntá al código del producto" onScan={(r) => { setF((cur: any) => ({ ...cur, [scan]: r.code })); setScan(null); api('/products/lookup?code=' + encodeURIComponent(r.code)).then((p) => { if (p.id !== id) toast(`Atención: ese código ya pertenece a "${p.name}"`, true) }).catch(() => {}) }} onClose={() => setScan(null)} /></Modal>}
@@ -292,7 +293,12 @@ export default function Products() {
 
   const reloadAll = () => { data.reload(); suggestions.reload(); facets.reload() }
   async function adjust() {
-    try { await api('/stock/adjust', { body: { productId: adj.id, delta: Number(adj.delta), reason: adj.reason, initial: !!adj.initial } }); toast('Stock ajustado'); setAdj(null); reloadAll() } catch (e: any) { toast(e.message, true) }
+    const body = adj.mode === 'count' ? { count: Number(adj.value) } : { delta: Number(adj.value) }
+    try {
+      const r = await api('/stock/adjust', { body: { productId: adj.id, ...body, reason: adj.reason.trim(), initial: !!adj.initial } })
+      toast(r.unchanged ? `Sin cambios: ya tenía ${r.stock}` : `Stock de ${adj.name}: ${r.before} → ${r.stock}`)
+      setAdj(null); reloadAll()
+    } catch (e: any) { toast(e.message, true) }
   }
   async function remove(p: any) {
     const ok = await ask({ title: `Eliminar "${p.name}"`, confirm: 'Eliminar o desactivar', danger: true })
@@ -358,7 +364,7 @@ export default function Products() {
               <td className="num">{p.kind === 'service' ? '—' : p.stock}</td><td className="num">{p.kind === 'service' ? '—' : p.reserved}</td>
               <td className="num">{p.kind === 'service' ? '—' : <Status value={p.out ? 'out' : p.low ? 'low' : 'available'} label={String(p.available)} />}</td>
               <td className="row" style={{ justifyContent: 'flex-end' }}>
-                {canAdjust && p.kind === 'product' && <button className="small" onClick={() => setAdj({ id: p.id, name: p.name, delta: '', reason: '' })}>Ajustar</button>}
+                {canAdjust && p.kind === 'product' && <button className="small" onClick={() => setAdj({ id: p.id, name: p.name, stock: Number(p.stock), reserved: Number(p.reserved ?? 0), mode: 'count', value: '', reason: 'Conteo físico' })}>Ajustar</button>}
                 {staff && <button className="small" onClick={() => setEditing({ id: p.id })}>Editar</button>}
                 {staff && <button className="small danger" onClick={() => remove(p)}>✕</button>}
               </td></tr>))}
@@ -372,11 +378,30 @@ export default function Products() {
         <div className="form"><Field label="IVA en la factura" span={2}><select autoFocus value={bulkTax} onChange={(e) => setBulkTax(Number(e.target.value))}><option value={0}>Exenta (libros, Biblias)</option><option value={5}>IVA 5%</option><option value={10}>IVA 10% (útiles, mochilas, regalos, impresiones)</option></select></Field></div>
         <p className="muted">El precio de venta no cambia; solo cómo se declara en la factura electrónica de las próximas ventas. Las facturas ya emitidas no se modifican. Queda registrado en el historial de cada producto.</p>
         {!bulkAll && <p className="muted" style={{ maxHeight: 140, overflow: 'auto' }}>{items.filter((p) => sel.includes(p.id)).map((p) => p.name).join(' · ')}</p>}</Modal>}
-      {adj && <Modal title={`Ajustar stock de ${adj.name}`} onClose={() => setAdj(null)} footer={<><button onClick={() => setAdj(null)}>Cancelar</button><button className="primary" disabled={!Number(adj.delta) || adj.reason.length < 3} onClick={adjust}>Aplicar</button></>}>
-        <div className="form"><Field label="Cantidad (+ entra / − sale)"><NumInput autoFocus value={adj.delta} onChange={(e) => setAdj({ ...adj, delta: e.target.value })} /></Field>
-          <Field label="Motivo"><input value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} placeholder="Inventario físico, dañado…" /></Field></div>
-        <label className="inline"><input type="checkbox" style={{ width: 'auto' }} checked={!!adj.initial} onChange={(e) => setAdj({ ...adj, initial: e.target.checked })} /> Es inventario inicial (carga de apertura)</label>
-      </Modal>}
+      {adj && (() => {
+        const n = adj.value === '' ? null : Number(adj.value)
+        const after = n === null ? null : adj.mode === 'count' ? n : adj.stock + n
+        const diff = after === null ? 0 : after - adj.stock
+        const bad = after === null || (adj.mode === 'count' ? n! < 0 : n === 0) || after < adj.reserved
+        const setMode = (mode: string) => setAdj({ ...adj, mode, value: '', reason: mode === 'count' ? 'Conteo físico' : (adj.reason === 'Conteo físico' ? '' : adj.reason) })
+        return <Modal title={`Stock de ${adj.name}`} onClose={() => setAdj(null)} footer={<><button onClick={() => setAdj(null)}>Cancelar</button><button className="primary" disabled={bad || adj.reason.trim().length < 3} onClick={adjust}>{adj.mode === 'count' && diff === 0 && after !== null ? 'Confirmar' : 'Guardar stock'}</button></>}>
+          <p style={{ margin: '0 0 12px' }}>Ahora el sistema tiene <b>{adj.stock}</b>{adj.reserved > 0 && <> ({adj.reserved} apartadas en pedidos)</>}.</p>
+          <div className="pos-receipt" role="radiogroup" aria-label="Cómo cargar" style={{ marginBottom: 12 }}>
+            <button type="button" role="radio" aria-checked={adj.mode === 'count'} className={adj.mode === 'count' ? 'selected' : ''} onClick={() => setMode('count')}><span><b>Cuántas hay</b><small>Contaste y escribís el total</small></span></button>
+            <button type="button" role="radio" aria-checked={adj.mode === 'delta'} className={adj.mode === 'delta' ? 'selected' : ''} onClick={() => setMode('delta')}><span><b>Sumar o restar</b><small>Llegaron o salieron unidades</small></span></button>
+          </div>
+          <div className="form">
+            <Field label={adj.mode === 'count' ? 'Cantidad que hay en total' : 'Unidades (+ llegan / − salen)'}><NumInput autoFocus min={adj.mode === 'count' ? 0 : undefined} value={adj.value} onChange={(e) => setAdj({ ...adj, value: e.target.value })} /></Field>
+            <Field label="Motivo"><input value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} placeholder={adj.mode === 'count' ? 'Conteo físico' : 'Llegó mercadería, dañado…'} /></Field>
+          </div>
+          {after !== null && <div className={after < adj.reserved ? 'warnbox' : 'okbox'} style={{ marginTop: 10, padding: 10, borderRadius: 10 }}>
+            {after < adj.reserved ? <>No puede quedar en {after}: hay {adj.reserved} apartadas en pedidos.</>
+              : diff === 0 ? <>Queda igual: <b>{after}</b>. No se registra ningún cambio.</>
+              : <>Va a quedar en <b>{after}</b> ({diff > 0 ? '+' : ''}{diff}).</>}
+          </div>}
+          <label className="inline" style={{ marginTop: 10 }}><input type="checkbox" style={{ width: 'auto' }} checked={!!adj.initial} onChange={(e) => setAdj({ ...adj, initial: e.target.checked })} /> Es inventario inicial (carga de apertura)</label>
+        </Modal>
+      })()}
       {scan && <Modal title="Escanear producto" onClose={() => setScan(false)}><Scanner onScan={(r) => { setF({ ...f, q: r.code }); setPage(1); setScan(false) }} onClose={() => setScan(false)} /></Modal>}
     </>
   )
