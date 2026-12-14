@@ -253,11 +253,11 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .pos-search input { flex: 1; width: 100%; min-width: 0; border: 0; box-shadow: none; background: transparent; padding: 12px 0; font-size: 13px; }
 .pos-search input:focus { border: 0; box-shadow: none; outline: none; }
 .pos-results { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 17px; }
-.pos-product { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 9px; min-width: 0; min-height: 196px; padding: 12px; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); text-align: left; }
+.pos-product { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 9px; min-width: 0; min-height: 218px; padding: 12px; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); text-align: left; }
 .pos-product:hover { transform: translateY(-2px); box-shadow: 0 10px 22px rgb(24 38 73 / 8%); }
 .pos-product:disabled { opacity: .62; }
-.pos-product-visual { display: grid; place-items: center; height: 74px; border-radius: 11px; background: linear-gradient(135deg, var(--brand-soft), var(--surface-2)); color: var(--brand-text); overflow: hidden; }
-.pos-product-visual img { width: 100%; height: 100%; object-fit: contain; }
+.pos-product-visual { position: relative; display: grid; place-items: center; height: 96px; border-radius: 11px; background: linear-gradient(135deg, var(--brand-soft), var(--surface-2)); color: var(--brand-text); overflow: hidden; }
+.pos-product-visual img { position: absolute; inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); object-fit: contain; }
 .pos-product-body { display: grid; gap: 4px; align-content: start; flex: 1; }
 .pos-product-name { padding-right: 17px; color: var(--text); font-size: 13px; font-weight: 750; line-height: 1.25; }
 .pos-product-code { color: var(--muted); font-size: 11px; }
@@ -265,7 +265,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 .pos-product-bottom strong { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
 .pos-product-bottom small { flex: none; color: var(--ok); font-size: 10px; font-weight: 700; }
 .pos-product-bottom small.low { color: var(--warn); }
-.pos-product-add { position: absolute; top: 90px; right: 12px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--brand); color: #fff; }
+.pos-product-add { position: absolute; top: 112px; right: 12px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--brand); color: #fff; }
 .pos-no-results { padding: 22px 0 8px; text-align: center; }
 .pos-extra { margin-top: 18px; }
 .pos-cart { padding: 0; overflow: hidden; }
@@ -359,9 +359,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--brand) 3%, var(--surface))
 @media (max-width: 719px) {
   .pos-catalog { padding: 17px; }
   .pos-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-  .pos-product { min-height: 174px; padding: 9px; }
-  .pos-product-visual { height: 61px; }
-  .pos-product-add { top: 74px; right: 9px; }
+  .pos-product { min-height: 197px; padding: 9px; }
+  .pos-product-visual { height: 84px; }
+  .pos-product-add { top: 97px; right: 9px; }
   .pos-product-name { font-size: 12px; }
   .pos-product-bottom { align-items: start; flex-direction: column; }
   .pos-cart { scroll-margin-top: 72px; }

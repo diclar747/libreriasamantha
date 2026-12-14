@@ -453,7 +453,7 @@ export default function Pos() {
             <div className="results pos-results">
               {(isTouch() ? results.slice(0, tileLimit) : results).map((p) => (
                 <button key={p.id} className="tile pos-product" onClick={() => { add(p); if (p.kind === 'product' && p.available <= 0) toast(`+1 ${p.name} · sin stock, se vende igual`, true) }} aria-label={`${p.name}, ${gs(p.sell_price ?? p.price)}. Agregar al carrito`}>
-                  <span className="pos-product-visual">{p.image_url ? <img src={thumbUrl(p.image_url)} alt="" loading="lazy" decoding="async" /> : <Icon name={productIcon(p.name, p.kind === 'service')} size={29} />}</span>
+                  <span className="pos-product-visual">{p.image_url ? <img src={thumbUrl(p.image_url)} alt="" width={96} height={96} loading={isTouch() ? 'eager' : 'lazy'} /> : <Icon name={productIcon(p.name, p.kind === 'service')} size={29} />}</span>
                   <span className="pos-product-body"><span className="pos-product-name">{p.name}</span><span className="pos-product-code">{p.code}</span><span className="pos-product-bottom"><strong>{gs(p.sell_price ?? p.price)}{p.on_offer && <s className="muted" style={{ marginLeft: 6, fontWeight: 400, fontSize: 12 }}>{gs(p.price)}</s>}</strong>{p.kind === 'product' && <small className={p.available <= p.min_stock ? 'low' : ''}>{p.available} disp.</small>}</span></span>
                   <span className="pos-product-add" aria-hidden="true"><Icon name="plus" size={16} /></span>
                 </button>
