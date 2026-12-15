@@ -45,6 +45,25 @@ for (const [w, h, mob, label] of [[1473, 724, false, 'PC'], [1180, 820, true, 'i
   await p.locator('.report-table-head h2').dispatchEvent(mob ? 'touchstart' : 'mousedown'); await p.waitForTimeout(150)
   ok(`${label}: tocar afuera cierra la ventana`, await p.locator('.report-cols-menu').count() === 0)
 
+  // Ventas resumen: columnas predeterminadas; lo que se agrega queda guardado al cambiar de página y al volver a entrar
+  await p.goto('http://127.0.0.1:5199/reports/sales?range=year', { waitUntil: 'networkidle' }); await p.waitForTimeout(800)
+  await p.evaluate(() => localStorage.removeItem('samantha.report.cols')); await p.reload({ waitUntil: 'networkidle' }); await p.waitForTimeout(800)
+  const heads = () => p.locator('.report-table thead th').allInnerTexts().then((a) => a.map((x) => x.trim().toUpperCase()).join(','))
+  const DEF = 'COMPROBANTE,FECHA,CLIENTE,UNID.,COSTO,MARGEN %,COBRADO,COBRO,ESTADO'
+  ok(`${label}: Ventas abre con las columnas predeterminadas`, await heads() === DEF, await heads())
+  await p.getByRole('button', { name: /^Columnas/ }).click(); await p.locator('.report-cols-menu').waitFor()
+  await p.locator('.report-cols-menu label', { hasText: 'Vendedor' }).click(); await p.getByRole('button', { name: 'Listo' }).click(); await p.waitForTimeout(200)
+  ok(`${label}: agregar Vendedor la pone en su lugar`, await heads() === 'COMPROBANTE,FECHA,CLIENTE,VENDEDOR,UNID.,COSTO,MARGEN %,COBRADO,COBRO,ESTADO', await heads())
+  const next = p.locator('.pager button[aria-label="Siguiente"]:not([disabled])')
+  const paged = await next.count() > 0; if (paged) { await next.scrollIntoViewIfNeeded(); await next.click({ force: true }); await p.waitForFunction(() => /^2 \//.test(document.querySelector('.pager > span:not(.muted):not(.spacer)')?.textContent ?? ''), null, { timeout: 8000 }); await p.waitForTimeout(300) }
+  ok(`${label}: al cambiar de página se mantienen las columnas`, paged && (await heads()).includes('VENDEDOR'))
+  await p.reload({ waitUntil: 'networkidle' }); await p.waitForTimeout(900)
+  ok(`${label}: al volver a entrar se recuerdan las columnas`, (await heads()).includes('VENDEDOR'))
+  await p.getByRole('button', { name: /^Columnas/ }).click(); await p.locator('.report-cols-menu').waitFor()
+  await p.locator('.report-cols-menu').getByRole('button', { name: 'Predeterminadas' }).click(); await p.keyboard.press('Escape'); await p.waitForTimeout(200)
+  ok(`${label}: «Predeterminadas» vuelve a las columnas de siempre`, await heads() === DEF, await heads())
+  await p.goto('http://127.0.0.1:5199/reports/sales?range=year&view=detail', { waitUntil: 'networkidle' }); await p.waitForTimeout(800)
+
   // Fechas y montos en una sola línea
   const wrap = await p.evaluate(() => [...document.querySelectorAll('.report-table td.t-datetime, .report-table td.money')].slice(0, 40).filter((td) => { if (!td.textContent.trim()) return false; const r = document.createRange(); r.selectNodeContents(td); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1 }).map((td) => td.textContent))
   ok(`${label}: fechas y montos no se parten en varias líneas`, wrap.length === 0, wrap.slice(0, 3).join(' | '))

@@ -54,8 +54,16 @@ const META: Record<string, string> = {
 const COUNT_KEYS = ['received', 'pendingPayment', 'inReview', 'paid', 'cancelled', 'buyers', 'combinedSales']
 const metaValue = (k: string, v: number) => (k.endsWith('Pct') ? `${v.toLocaleString('es-PY', { maximumFractionDigits: 1 })}%` : COUNT_KEYS.includes(k) ? v.toLocaleString('es-PY') : gs(v))
 
+// Columnas que se ven al abrir un reporte (las demás se agregan desde «Columnas»). Clave: id del reporte | título de la vista.
+const DEFAULT_COLS: Record<string, string[]> = {
+  'sales|Ventas — resumen por comprobante': ['number', 'at', 'customer', 'units', 'cost', 'margin_pct', 'collected', 'collection', 'state'],
+}
+// Lo que cada usuario eligió en «Columnas» queda guardado en este equipo.
+const COLS_KEY = 'samantha.report.cols'
+const loadSaved = (): Record<string, string[]> => { try { return JSON.parse(localStorage.getItem(COLS_KEY) ?? '{}') ?? {} } catch { return {} } }
+
 // Elegir columnas: ventana flotante sobre la tabla (no se corta), se cierra al tocar afuera o con Esc.
-function ColumnsMenu({ all, cols, setCols }: { all: Col[]; cols: string[] | null; setCols: (c: string[] | null) => void }) {
+function ColumnsMenu({ all, cols, setCols, hasDefault }: { all: Col[]; cols: string[] | null; setCols: (c: string[] | null) => void; hasDefault: boolean }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -72,7 +80,7 @@ function ColumnsMenu({ all, cols, setCols }: { all: Col[]; cols: string[] | null
     <div className="report-cols" ref={box}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Columnas{hidden > 0 && <span className="report-badge">{shown.length}/{all.length}</span>}</button>
       {open && <div className="report-cols-menu" role="dialog" aria-label="Columnas visibles">
-        <div className="report-cols-head"><b>Columnas visibles</b><button type="button" className="link" onClick={() => setCols(null)}>Mostrar todas</button></div>
+        <div className="report-cols-head"><b>Columnas visibles</b><span className="report-cols-links">{hasDefault && <button type="button" className="link" onClick={() => setCols(null)}>Predeterminadas</button>}<button type="button" className="link" onClick={() => setCols(all.map((c) => c.key))}>Mostrar todas</button></span></div>
         <div className="report-cols-list">
           {all.map((c) => <label key={c.key} className="inline"><input type="checkbox" checked={shown.includes(c.key)} onChange={(e) => setCols(e.target.checked ? all.map((x) => x.key).filter((k) => k === c.key || shown.includes(k)) : shown.filter((k) => k !== c.key))} />{c.label}</label>)}
         </div>
@@ -111,7 +119,7 @@ export default function Reports() {
   const [loading, setLoading] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(15)
-  const [cols, setCols] = useState<string[] | null>(null)
+  const [savedCols, setSavedCols] = useState<Record<string, string[]>>(loadSaved)
   const [printAll, setPrintAll] = useState(false) // al imprimir se traen TODAS las filas, no solo la página visible
 
   const id = routeId ?? sp.get('report') ?? 'sales'
@@ -142,7 +150,7 @@ export default function Reports() {
   useEffect(() => {
     if (!def) return
     setLoading(true)
-    api('/reports/' + id + '?' + qs(params)).then((r) => { setRes(r); setCols(null) }).catch((e) => toast(e.message, true)).finally(() => setLoading(false))
+    api('/reports/' + id + '?' + qs(params)).then((r) => setRes(r)).catch((e) => toast(e.message, true)).finally(() => setLoading(false))
   }, [id, def?.id, JSON.stringify(params)])
 
   useEffect(() => {
@@ -160,6 +168,19 @@ export default function Reports() {
   }
   const pick = (rid: string) => { setRes(null); setPage(1); if (routeId || true) nav('/reports/' + rid) }
   const groups = useMemo(() => [...new Set(catalog.map((d) => d.group))], [catalog])
+  // Columnas visibles: lo elegido por el usuario para este reporte, si no las predeterminadas, si no todas. Se mantiene al cambiar de página o filtros.
+  const layout = res ? `${id}|${res.title}` : ''
+  const cols: string[] | null = useMemo(() => {
+    if (!res) return null
+    const keys = res.columns.map((c: Col) => c.key)
+    const pick = (savedCols[layout] ?? DEFAULT_COLS[layout])?.filter((k) => keys.includes(k))
+    return pick?.length ? pick : null
+  }, [res, layout, savedCols])
+  const setCols = (c: string[] | null) => setSavedCols((all) => {
+    const next = { ...all }; if (c === null) delete next[layout]; else next[layout] = c
+    try { localStorage.setItem(COLS_KEY, JSON.stringify(next)) } catch { /* sin espacio */ }
+    return next
+  })
   const visibleCols: Col[] = useMemo(() => (res ? res.columns.filter((c: Col) => !cols || cols.includes(c.key)) : []), [res, cols])
 
   async function exportAs(format: 'xlsx' | 'pdf' | 'csv') {
@@ -191,7 +212,7 @@ export default function Reports() {
               </label>
               {def && <div className="report-tools">
                 <button onClick={() => { setSp(routeId ? new URLSearchParams() : new URLSearchParams({ report: id })); setPage(1) }}>Limpiar filtros</button>
-                {res && <ColumnsMenu all={res.columns} cols={cols} setCols={setCols} />}
+                {res && <ColumnsMenu all={res.columns} cols={cols} setCols={setCols} hasDefault={!!DEFAULT_COLS[layout]} />}
               </div>}
             </div>
           {def && (<>
