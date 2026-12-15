@@ -64,6 +64,35 @@ for (const [w, h, mob, label] of [[1473, 724, false, 'PC'], [1180, 820, true, 'i
   ok(`${label}: «Predeterminadas» vuelve a las columnas de siempre`, await heads() === DEF, await heads())
   await p.goto('http://127.0.0.1:5199/reports/sales?range=year&view=detail', { waitUntil: 'networkidle' }); await p.waitForTimeout(800)
 
+  // Fechas arriba: Período, Desde y Hasta en la fila del selector, siempre visibles
+  await p.goto('http://127.0.0.1:5199/reports/sales?range=today', { waitUntil: 'networkidle' }); await p.waitForTimeout(900)
+  const dates = await p.evaluate(() => {
+    const top = document.querySelector('.report-filters-top'); const box = top?.querySelector('.report-dates')
+    const lab = [...(box?.querySelectorAll('label') ?? [])].map((l) => l.firstChild?.textContent?.trim())
+    const ins = [...(box?.querySelectorAll('input[type=date]') ?? [])].map((i) => i.value)
+    const pick = top.querySelector('.report-pick select').getBoundingClientRect(), from = box?.querySelector('input')?.getBoundingClientRect()
+    const inGrid = [...document.querySelectorAll('.report-toolbar > label')].some((l) => /Período|Desde|Hasta/.test(l.textContent))
+    return { lab, ins, sameRow: from ? Math.abs((from.top + from.height / 2) - (pick.top + pick.height / 2)) < 8 : false, inGrid }
+  })
+  const today = await p.evaluate(() => new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10))
+  ok(`${label}: Período, Desde y Hasta están arriba (no en la grilla)`, dates.lab.join(',') === 'Período,Desde,Hasta' && !dates.inGrid, JSON.stringify(dates))
+  if (w >= 1000) ok(`${label}: las fechas quedan en la misma fila que el selector`, dates.sameRow, JSON.stringify(dates))
+  const spill = await p.evaluate(() => { const el = document.querySelector('.report-filters'), c = el.getBoundingClientRect(), edge = c.right - parseFloat(getComputedStyle(el).paddingRight) + 1; return [...document.querySelectorAll('.report-filters-top input, .report-filters-top select, .report-filters-top button')].filter((e) => e.getBoundingClientRect().right > edge).map((e) => e.outerHTML.slice(0, 40)) })
+  ok(`${label}: nada se sale de la tarjeta de filtros`, spill.length === 0, spill.join(' | '))
+  ok(`${label}: con «Hoy» Desde y Hasta muestran la fecha de hoy`, dates.ins[0] === today && dates.ins[1] === today, JSON.stringify(dates.ins))
+  await p.locator('.report-dates input[type=date]').first().fill('2026-12-01'); await p.waitForTimeout(1200)
+  const after = await p.evaluate(() => ({ per: document.querySelector('.report-dates select').value, url: location.search, sub: document.querySelector('.head .muted')?.textContent }))
+  ok(`${label}: al poner una fecha Desde pasa a «Personalizado» y filtra`, after.per === 'custom' && after.url.includes('from=2026-12-01') && after.url.includes('to=' + today) && after.sub.includes('Del 2026-12-01 al ' + today), JSON.stringify(after))
+  await p.locator('.report-dates input[type=date]').nth(1).fill('2026-12-10'); await p.waitForTimeout(1200)
+  ok(`${label}: Hasta también filtra`, (await p.locator('.head .muted').innerText()).includes('Del 2026-12-01 al 2026-12-10'))
+  await p.locator('.report-dates select').selectOption('month'); await p.waitForTimeout(1200)
+  const m = await p.locator('.report-dates input[type=date]').evaluateAll((a) => a.map((i) => i.value))
+  ok(`${label}: al volver a «Este mes» las fechas se actualizan solas`, m[0] === today.slice(0, 8) + '01' && m[1] === today, JSON.stringify(m))
+  await p.locator('.report-pick select').selectOption('balance-sheet'); await p.waitForTimeout(1200)
+  ok(`${label}: Balance general muestra «A la fecha» arriba`, (await p.locator('.report-dates label').allInnerTexts()).map((x) => x.trim()).join(',') === 'A la fecha')
+  if (S) { await p.goto('http://127.0.0.1:5199/reports/sales?range=today', { waitUntil: 'networkidle' }); await p.waitForTimeout(900); await p.screenshot({ path: S + `fechas-${label}.png` }) }
+  await p.goto('http://127.0.0.1:5199/reports/sales?range=year&view=detail', { waitUntil: 'networkidle' }); await p.waitForTimeout(800)
+
   // Fechas y montos en una sola línea
   const wrap = await p.evaluate(() => [...document.querySelectorAll('.report-table td.t-datetime, .report-table td.money')].slice(0, 40).filter((td) => { if (!td.textContent.trim()) return false; const r = document.createRange(); r.selectNodeContents(td); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > 1 }).map((td) => td.textContent))
   ok(`${label}: fechas y montos no se parten en varias líneas`, wrap.length === 0, wrap.slice(0, 3).join(' | '))

@@ -189,6 +189,9 @@ export default function Reports() {
       await openAuthed(`/reports/${id}/export?${qs(p)}`, format === 'pdf' ? {} : { download: `${id}.${format}` })
     } catch (e: any) { toast(e.message, true) }
   }
+  // Fechas que se muestran en Desde/Hasta: las elegidas a mano, o las que el servidor calculó para el período (Hoy, Este mes…)
+  const shownFrom = (range === 'custom' ? f.from : undefined) ?? res?.filters?.from ?? ''
+  const shownTo = (range === 'custom' ? f.to : undefined) ?? res?.filters?.to ?? ''
   const onRow = (r: any) => { if (r.link) nav(r.link) }
   const sections = res?.sections as { title: string; columns: Col[]; rows: any[]; totals?: any }[] | undefined
 
@@ -210,6 +213,15 @@ export default function Reports() {
                   {groups.map((g) => <optgroup key={g} label={g}>{catalog.filter((d) => d.group === g).map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}</optgroup>)}
                 </select>
               </label>
+              {def && (def.filters.includes('period') || def.filters.includes('asOf')) && <div className="report-dates">
+                {def.filters.includes('period') && <>
+                  <Field label="Período"><select value={range} onChange={(e) => e.target.value === 'custom' ? set({ range: undefined, from: shownFrom, to: shownTo }) : set({ range: e.target.value, from: undefined, to: undefined })}>{RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+                  {/* Desde/Hasta siempre visibles con las fechas del período; al cambiar una pasa a «Personalizado» */}
+                  <Field label="Desde"><input type="date" value={shownFrom} max={shownTo || undefined} onChange={(e) => e.target.value && set({ range: undefined, from: e.target.value, to: shownTo })} /></Field>
+                  <Field label="Hasta"><input type="date" value={shownTo} min={shownFrom || undefined} onChange={(e) => e.target.value && set({ range: undefined, from: shownFrom, to: e.target.value })} /></Field>
+                </>}
+                {def.filters.includes('asOf') && <Field label="A la fecha"><input type="date" value={f.asOf ?? res?.filters?.asOf ?? ''} onChange={(e) => set({ asOf: e.target.value })} /></Field>}
+              </div>}
               {def && <div className="report-tools">
                 <button onClick={() => { setSp(routeId ? new URLSearchParams() : new URLSearchParams({ report: id })); setPage(1) }}>Limpiar filtros</button>
                 {res && <ColumnsMenu all={res.columns} cols={cols} setCols={setCols} hasDefault={!!DEFAULT_COLS[layout]} />}
@@ -217,11 +229,6 @@ export default function Reports() {
             </div>
           {def && (<>
               <div className="toolbar report-toolbar">
-                {def.filters.includes('period') && <>
-                  <Field label="Período"><select value={range} onChange={(e) => e.target.value === 'custom' ? set({ range: undefined, from: f.from ?? '', to: f.to ?? '' }) : set({ range: e.target.value, from: undefined, to: undefined })}>{RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
-                  {range === 'custom' && <><Field label="Desde"><input type="date" value={f.from ?? ''} onChange={(e) => set({ from: e.target.value })} /></Field><Field label="Hasta"><input type="date" value={f.to ?? ''} onChange={(e) => set({ to: e.target.value })} /></Field></>}
-                </>}
-                {def.filters.includes('asOf') && <Field label="A la fecha"><input type="date" value={f.asOf ?? ''} onChange={(e) => set({ asOf: e.target.value })} /></Field>}
                 {def.dateFields && <Field label="Fecha analizada"><select value={f.dateField ?? def.dateFields[0].key} onChange={(e) => set({ dateField: e.target.value })}>{def.dateFields.map((d: any) => <option key={d.key} value={d.key}>{d.label}</option>)}</select></Field>}
                 {def.filters.filter((k: string) => OPTS[k]).map((k: string) => (
                   <Field key={k} label={LABELS[k] ?? k}><select value={f[k] ?? ''} onChange={(e) => set({ [k]: e.target.value })}><option value="">Todos</option>{OPTS[k].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
