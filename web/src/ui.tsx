@@ -81,15 +81,16 @@ export function Status({ value, label }: { value: string; label?: string }) {
 }
 
 // ---------------------------------------------------------------- Layout
-export function Modal({ title, onClose, children, footer, wide, className }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean | 'xl'; className?: string }) {
+// side: panel que entra desde la derecha (detalle de una venta, etc.) en vez de la ventana centrada.
+export function Modal({ title, onClose, children, footer, wide, className, side, headExtra }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean | 'xl'; className?: string; side?: boolean; headExtra?: ReactNode }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k)
   }, [onClose])
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={'modal' + (wide === 'xl' ? ' xl' : wide ? ' wide' : '') + (className ? ' ' + className : '')} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-head"><h2>{title}</h2><button className="icon-x" onClick={onClose} aria-label="Cerrar">×</button></div>
+    <div className={'modal-backdrop' + (side ? ' panel-right' : '')} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={'modal' + (side ? ' panel-right' : wide === 'xl' ? ' xl' : wide ? ' wide' : '') + (className ? ' ' + className : '')} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="modal-head"><div className="modal-title"><h2>{title}</h2>{headExtra}</div><button className="icon-x" onClick={onClose} aria-label="Cerrar">×</button></div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>

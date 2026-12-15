@@ -22,5 +22,6 @@ node pos-layout-e2e.mjs            # POS ordenado en 6 tamaños: hasta 4 columna
 node pos-dia-caja-e2e.mjs          # un día de caja en el iPad: 8 ventas seguidas (ticket y factura), stock exacto, Ventas/Facturación y sin señal
 node product-dup-e2e.mjs           # nombre de producto repetido: avisa antes de crear o renombrar
 node reports-layout-e2e.mjs        # Reportes ordenados: selector arriba, Columnas flotante sin cortarse, los 22 reportes en PC/iPad/celular
+node sales-panel-e2e.mjs           # detalle de venta en panel a la derecha: posición, contenido, cierre, Devolución encima e impresión
 psql ... -f audit.sql              # auditoría solo lectura: stock = movimientos, ventas = cobros, facturas, contabilidad (0 filas = OK)
 ```
