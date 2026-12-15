@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, gs, useApp } from '../api'
 import { Field, fmtDate, fmtDateTime, openAuthed, Pager, qs, Status, useDebounced } from '../ui'
@@ -44,15 +44,53 @@ function Cell({ c, v, row }: { c: Col; v: any; row: any }) {
   }
 }
 
+// Resumen arriba de la tabla: solo los indicadores conocidos, con su nombre en castellano.
+const META: Record<string, string> = {
+  received: 'Pedidos recibidos', pendingPayment: 'Pendientes de pago', inReview: 'En revisión', paid: 'Pagados', cancelled: 'Cancelados', buyers: 'Compradores',
+  combinedSales: 'Ventas con pago combinado', combinedAmount: 'Monto con pago combinado', income: 'Ingresos', expense: 'Egresos', ownerIn: 'Aportes del dueño', ownerOut: 'Retiros del dueño',
+  sales: 'Ventas', returns: 'Devoluciones', net: 'Ventas netas', cogs: 'Costo de lo vendido', gross: 'Utilidad bruta', otherIncome: 'Otros ingresos', adjustments: 'Ajustes de inventario',
+  expenses: 'Gastos', result: 'Resultado', grossMarginPct: 'Margen bruto', assets: 'Activos', liabilities: 'Pasivos', equity: 'Patrimonio',
+}
+const COUNT_KEYS = ['received', 'pendingPayment', 'inReview', 'paid', 'cancelled', 'buyers', 'combinedSales']
+const metaValue = (k: string, v: number) => (k.endsWith('Pct') ? `${v.toLocaleString('es-PY', { maximumFractionDigits: 1 })}%` : COUNT_KEYS.includes(k) ? v.toLocaleString('es-PY') : gs(v))
+
+// Elegir columnas: ventana flotante sobre la tabla (no se corta), se cierra al tocar afuera o con Esc.
+function ColumnsMenu({ all, cols, setCols }: { all: Col[]; cols: string[] | null; setCols: (c: string[] | null) => void }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    box.current?.querySelector('.report-cols-menu')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const out = (e: MouseEvent | TouchEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', out); document.addEventListener('touchstart', out); document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', out); document.removeEventListener('touchstart', out); document.removeEventListener('keydown', esc) }
+  }, [open])
+  const shown = cols ?? all.map((c) => c.key)
+  const hidden = all.length - shown.length
+  return (
+    <div className="report-cols" ref={box}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Columnas{hidden > 0 && <span className="report-badge">{shown.length}/{all.length}</span>}</button>
+      {open && <div className="report-cols-menu" role="dialog" aria-label="Columnas visibles">
+        <div className="report-cols-head"><b>Columnas visibles</b><button type="button" className="link" onClick={() => setCols(null)}>Mostrar todas</button></div>
+        <div className="report-cols-list">
+          {all.map((c) => <label key={c.key} className="inline"><input type="checkbox" checked={shown.includes(c.key)} onChange={(e) => setCols(e.target.checked ? all.map((x) => x.key).filter((k) => k === c.key || shown.includes(k)) : shown.filter((k) => k !== c.key))} />{c.label}</label>)}
+        </div>
+        <button type="button" className="primary" onClick={() => setOpen(false)}>Listo</button>
+      </div>}
+    </div>
+  )
+}
+
 function DataTable({ cols, rows, totals, onRow }: { cols: Col[]; rows: any[]; totals?: Record<string, any>; onRow: (r: any) => void }) {
   const right = (c: Col) => ['money', 'int', 'percent'].includes(c.type)
   return (
     <div className="table-wrap">
       <table className="report-table">
-        <thead><tr>{cols.map((c) => <th key={c.key} className={right(c) ? 'money' : ''}>{c.label}</th>)}</tr></thead>
+        <thead><tr>{cols.map((c) => <th key={c.key} className={(right(c) ? 'money ' : '') + 't-' + c.type}>{c.label}</th>)}</tr></thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={i} className={r.link ? 'clickable' : ''} onClick={() => r.link && onRow(r)}>{cols.map((c) => <td key={c.key} className={right(c) ? 'money' : ''}><Cell c={c} v={r[c.key]} row={r} /></td>)}</tr>
+            <tr key={i} className={r.link ? 'clickable' : ''} onClick={() => r.link && onRow(r)}>{cols.map((c) => <td key={c.key} className={(right(c) ? 'money ' : '') + 't-' + c.type}><Cell c={c} v={r[c.key]} row={r} /></td>)}</tr>
           ))}
           {!rows.length && <tr><td colSpan={cols.length} className="muted empty">No hay datos con estos filtros</td></tr>}
         </tbody>
@@ -74,7 +112,6 @@ export default function Reports() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(15)
   const [cols, setCols] = useState<string[] | null>(null)
-  const [showCols, setShowCols] = useState(false)
   const [printAll, setPrintAll] = useState(false) // al imprimir se traen TODAS las filas, no solo la página visible
 
   const id = routeId ?? sp.get('report') ?? 'sales'
@@ -143,20 +180,22 @@ export default function Reports() {
         </div>
       </div>
 
-      <div className="report-layout">
-        <nav className="report-nav card no-print" aria-label="Reportes">
-          {groups.map((g) => (
-            <Fragment key={g}>
-              <div className="group">{g}</div>
-              {catalog.filter((d) => d.group === g).map((d) => <button key={d.id} className={d.id === id ? 'on' : ''} onClick={() => pick(d.id)}>{d.title}</button>)}
-            </Fragment>
-          ))}
-        </nav>
-
-        <div className="stack" style={{ minWidth: 0 }}>
-          {def && (
-            <div className="card no-print">
-              <div className="toolbar" style={{ marginBottom: 0 }}>
+      <div className="report-page">
+          <div className="card no-print report-filters">
+            <div className="report-filters-top">
+              <label className="report-pick">Reporte
+                <select value={id} onChange={(e) => pick(e.target.value)} aria-label="Elegir reporte">
+                  {!def && <option value={id}>Cargando…</option>}
+                  {groups.map((g) => <optgroup key={g} label={g}>{catalog.filter((d) => d.group === g).map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}</optgroup>)}
+                </select>
+              </label>
+              {def && <div className="report-tools">
+                <button onClick={() => { setSp(routeId ? new URLSearchParams() : new URLSearchParams({ report: id })); setPage(1) }}>Limpiar filtros</button>
+                {res && <ColumnsMenu all={res.columns} cols={cols} setCols={setCols} />}
+              </div>}
+            </div>
+          {def && (<>
+              <div className="toolbar report-toolbar">
                 {def.filters.includes('period') && <>
                   <Field label="Período"><select value={range} onChange={(e) => e.target.value === 'custom' ? set({ range: undefined, from: f.from ?? '', to: f.to ?? '' }) : set({ range: e.target.value, from: undefined, to: undefined })}>{RANGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
                   {range === 'custom' && <><Field label="Desde"><input type="date" value={f.from ?? ''} onChange={(e) => set({ from: e.target.value })} /></Field><Field label="Hasta"><input type="date" value={f.to ?? ''} onChange={(e) => set({ to: e.target.value })} /></Field></>}
@@ -174,31 +213,25 @@ export default function Reports() {
                 {def.groups && <Field label="Agrupar por"><select value={f.groupBy ?? ''} onChange={(e) => set({ groupBy: e.target.value })}><option value="">Sin agrupar</option>{Object.entries(def.groups).map(([k, l]) => <option key={k} value={k}>{String(l)}</option>)}</select></Field>}
                 {def.views && !f.groupBy && <Field label="Vista"><select value={f.view ?? 'summary'} onChange={(e) => set({ view: e.target.value })}><option value="summary">Resumen</option><option value="detail">Detalle</option></select></Field>}
                 <Field label="Buscar"><input placeholder="Número, nombre…" value={f.q ?? ''} onChange={(e) => set({ q: e.target.value })} /></Field>
-                <button onClick={() => { setSp(routeId ? new URLSearchParams() : new URLSearchParams({ report: id })); setPage(1) }}>Limpiar</button>
-                {res && <div style={{ position: 'relative' }}><button onClick={() => setShowCols(!showCols)}>Columnas</button>
-                  {showCols && <div className="popover" style={{ position: 'absolute', right: 0, top: '110%', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 12, zIndex: 20, minWidth: 220, display: 'grid', gap: 6 }}>
-                    {res.columns.map((c: Col) => <label key={c.key} className="inline"><input type="checkbox" style={{ width: 'auto' }} checked={!cols || cols.includes(c.key)} onChange={(e) => { const cur = cols ?? res.columns.map((x: Col) => x.key); setCols(e.target.checked ? [...cur, c.key] : cur.filter((k: string) => k !== c.key)) }} />{c.label}</label>)}
-                  </div>}</div>}
               </div>
-              {res?.filtersText && <p className="muted" style={{ margin: '10px 0 0' }}>Filtros: {res.filtersText}</p>}
-            </div>
-          )}
+              {res?.filtersText && <p className="muted report-filters-text">Filtros: {res.filtersText}</p>}
+          </>)}
+          </div>
 
           {res?.meta && Object.keys(res.meta).length > 0 && !sections && (
-            <div className="chips">{Object.entries(res.meta).filter(([, v]) => typeof v === 'number' || typeof v === 'string').slice(0, 12).map(([k, v]) => <span className="chip" key={k}>{k.replace(/([A-Z])/g, ' $1').toLowerCase()}: <b>{typeof v === 'number' && Math.abs(v) >= 1000 ? gs(v) : String(v)}</b></span>)}</div>
+            <div className="report-meta">{Object.entries(res.meta).filter(([k, v]) => META[k] && typeof v === 'number').slice(0, 12).map(([k, v]) => <div className="report-meta-item" key={k}><span>{META[k]}</span><b>{metaValue(k, v as number)}</b></div>)}</div>
           )}
 
           <div className="card" style={{ opacity: loading ? 0.6 : 1 }}>
             {!res ? <p className="muted">Cargando…</p> : (
               <>
-                <h2 style={{ marginTop: 0 }}>{res.title}</h2>
+                <div className="report-table-head"><h2>{res.title}</h2>{res.pagination && <span className="muted">{res.pagination.total.toLocaleString('es-PY')} {res.pagination.total === 1 ? 'registro' : 'registros'}</span>}</div>
                 <DataTable cols={visibleCols} rows={res.rows} totals={res.totals} onRow={onRow} />
                 {res.pagination && res.pagination.pages >= 1 && <Pager page={res.pagination.page} pages={res.pagination.pages} total={res.pagination.total} pageSize={pageSize} onPage={setPage} onSize={(s) => { setPageSize(s); setPage(1) }} />}
               </>
             )}
           </div>
-          {sections?.map((s, i) => <div className="card" key={i}><h2 style={{ marginTop: 0 }}>{s.title}</h2><DataTable cols={s.columns} rows={s.rows} totals={s.totals} onRow={onRow} /></div>)}
-        </div>
+          {sections?.map((s, i) => <div className="card" key={i}><div className="report-table-head"><h2>{s.title}</h2></div><DataTable cols={s.columns} rows={s.rows} totals={s.totals} onRow={onRow} /></div>)}
       </div>
     </>
   )
