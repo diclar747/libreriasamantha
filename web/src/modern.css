@@ -602,3 +602,13 @@ button.pos-bar { border: 0; font: inherit; text-align: left; cursor: pointer; }
   .pos-line-controls .pos-stepper span { min-width: 26px; }
   .pos-line-controls .pos-tax-select { font-size: 13px; }
 }
+
+/* Aviso con detalle dentro de una confirmación (p. ej. nombre de producto repetido) */
+.ask-message { display: grid; gap: 8px; font-size: 14px; line-height: 1.45; }
+.ask-message p { margin: 0; }
+.ask-list { margin: 0; padding: 8px 12px 8px 28px; background: var(--warn-bg, #fff7e6); border-radius: 10px; }
+.ask-list li { margin: 2px 0; }
+
+/* Ajuste de stock: origen de las unidades que suben */
+.adj-source { display: grid; gap: 8px; margin-top: 12px; }
+.adj-source .pos-receipt { margin: 0; }

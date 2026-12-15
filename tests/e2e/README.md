@@ -19,4 +19,7 @@ node ui-uso.mjs <dir> <foto.jpg>  # producto con foto de 10 MB y montos tecleado
 node product-edit-e2e.mjs <foto>  # editar precio/costo y tocar fotos o cerrar sin querer: nada se pierde
 node pos-catalog-e2e.mjs           # catálogo del POS a toda altura, miniaturas y suspendidas en ventana
 node pos-layout-e2e.mjs            # POS ordenado en 6 tamaños: hasta 4 columnas y controles del carrito en una fila
+node pos-dia-caja-e2e.mjs          # un día de caja en el iPad: 8 ventas seguidas (ticket y factura), stock exacto, Ventas/Facturación y sin señal
+node product-dup-e2e.mjs           # nombre de producto repetido: avisa antes de crear o renombrar
+psql ... -f audit.sql              # auditoría solo lectura: stock = movimientos, ventas = cobros, facturas, contabilidad (0 filas = OK)
 ```

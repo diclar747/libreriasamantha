@@ -12,7 +12,7 @@ await p.goto('http://127.0.0.1:5199/purchases', { waitUntil: 'networkidle' }); a
 await p.getByRole('button', { name: 'Nueva orden de compra' }).click(); await p.waitForTimeout(500)
 await p.locator('.modal select').first().selectOption({ index: 1 })
 await p.getByPlaceholder(/Agregar producto/).fill(prod.name.slice(0, 8)); await p.waitForTimeout(900)
-await p.locator('.modal [role=option], .modal .suggest button, .modal li button, .modal .results button').first().click().catch(async () => { await p.getByPlaceholder(/Agregar producto/).press('Enter') }); await p.waitForTimeout(700)
+await p.locator('.modal .popover button, .modal [role=option], .modal .suggest button, .modal li button, .modal .results button').first().click().catch(async () => { await p.getByPlaceholder(/Agregar producto/).press('Enter') }); await p.waitForTimeout(700)
 const rows = await p.locator('.modal tbody tr').count(); ok('el producto se agregó a la orden', rows >= 1, 'filas ' + rows)
 const nums = p.locator('.modal tbody tr').first().locator('input'); console.log('inputs fila:', await nums.count())
 console.log(await p.locator('.modal tbody tr').first().locator('input, select').evaluateAll((e) => e.map((x) => x.tagName + ':' + (x.type || '') + ':' + (x.getAttribute('inputmode') || '') + ':' + x.value)))

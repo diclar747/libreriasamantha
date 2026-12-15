@@ -77,6 +77,21 @@ function ProductForm({ id, onClose, onSaved, canCost, canPrice }: { id: number |
     setErrs(null)
     if (!f.name.trim()) { setTab('datos'); setErrs('Escribí el nombre del producto.'); toast('Falta el nombre del producto', true); return }
     if (f.kind === 'product' && !(Number(f.price) > 0)) { setTab('datos'); setErrs('Cargá el precio de venta: está en esta pestaña, al lado del nombre.'); toast('Falta el precio de venta', true); return }
+    // Nombre repetido: dos productos con el mismo nombre se confunden en la caja y el stock se descuenta del equivocado.
+    const norm = (t: string) => String(t ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const origName = baseline.current ? JSON.parse(baseline.current).name : ''
+    if (!confirmBelowCost && norm(f.name) !== norm(origName)) {
+      const same: any[] = (await api('/products?q=' + encodeURIComponent(f.name.trim())).catch(() => [])).filter((p: any) => p.id !== id && norm(p.name) === norm(f.name))
+      if (same.length && !(await ask({
+        title: same.length === 1 ? `Ya existe un producto llamado «${same[0].name}»` : `Ya existen ${same.length} productos llamados «${same[0].name}»`,
+        message: <>
+          <ul className="ask-list">{same.slice(0, 6).map((p: any) => <li key={p.id}><b>{p.code}</b> · stock {p.stock}{Number(p.price) ? ' · ' + gs(p.price) : ''}</li>)}</ul>
+          <p>Si es <b>el mismo producto</b>, no lo cargues de nuevo: cancelá y ajustá el stock del que ya existe (así no queda stock de más).</p>
+          <p>Si es <b>otro modelo</b>, agregale al nombre el color, tamaño o tapa (por ejemplo «{f.name.trim()} rosa») para no confundirlos en la caja.</p>
+        </>,
+        confirm: 'Guardar igual',
+      }))) { setTab('datos'); return }
+    }
     const body: any = { ...f, confirmBelowCost }
     for (const k of ['code', 'barcode', 'isbn', 'qr_code', 'subcategory', 'brand', 'author', 'publisher', 'edition', 'language', 'location', 'short_description', 'description', 'offer_label', 'offer_start', 'offer_end']) if (body[k] === '') body[k] = null
     for (const k of ['id', 'images', 'suppliers', 'available', 'sell_price', 'on_offer', 'offer_label_now', 'online_price', 'online_on_offer', 'price_net', 'price_vat', 'markup', 'margin', 'stock_value', 'low', 'out', 'stock', 'reserved', 'created_at', 'updated_at', 'image_url', 'image_count', 'low_alert_active']) delete body[k]
@@ -295,7 +310,9 @@ export default function Products() {
   async function adjust() {
     const body = adj.mode === 'count' ? { count: Number(adj.value) } : { delta: Number(adj.value) }
     try {
-      const r = await api('/stock/adjust', { body: { productId: adj.id, ...body, reason: adj.reason.trim(), initial: !!adj.initial } })
+      // Si el stock sube: «entró mercadería» va a capital (no es ganancia); «sobrante al contar» es diferencia de inventario.
+      const after = adj.mode === 'count' ? Number(adj.value) : adj.stock + Number(adj.value)
+      const r = await api('/stock/adjust', { body: { productId: adj.id, ...body, reason: adj.reason.trim(), initial: after > adj.stock && adj.source === 'in' } })
       toast(r.unchanged ? `Sin cambios: ya tenía ${r.stock}` : `Stock de ${adj.name}: ${r.before} → ${r.stock}`)
       setAdj(null); reloadAll()
     } catch (e: any) { toast(e.message, true) }
@@ -382,7 +399,7 @@ export default function Products() {
         const n = adj.value === '' ? null : Number(adj.value)
         const after = n === null ? null : adj.mode === 'count' ? n : adj.stock + n
         const diff = after === null ? 0 : after - adj.stock
-        const bad = after === null || (adj.mode === 'count' ? n! < 0 : n === 0) || after < adj.reserved
+        const bad = after === null || (adj.mode === 'count' ? n! < 0 : n === 0) || after < adj.reserved || (diff > 0 && !adj.source)
         const setMode = (mode: string) => setAdj({ ...adj, mode, value: '', reason: mode === 'count' ? 'Conteo físico' : (adj.reason === 'Conteo físico' ? '' : adj.reason) })
         return <Modal title={`Stock de ${adj.name}`} onClose={() => setAdj(null)} footer={<><button onClick={() => setAdj(null)}>Cancelar</button><button className="primary" disabled={bad || adj.reason.trim().length < 3} onClick={adjust}>{adj.mode === 'count' && diff === 0 && after !== null ? 'Confirmar' : 'Guardar stock'}</button></>}>
           <p style={{ margin: '0 0 12px' }}>Ahora el sistema tiene <b>{adj.stock}</b>{adj.reserved > 0 && <> ({adj.reserved} apartadas en pedidos)</>}.</p>
@@ -399,7 +416,14 @@ export default function Products() {
               : diff === 0 ? <>Queda igual: <b>{after}</b>. No se registra ningún cambio.</>
               : <>Va a quedar en <b>{after}</b> ({diff > 0 ? '+' : ''}{diff}).</>}
           </div>}
-          <label className="inline" style={{ marginTop: 10 }}><input type="checkbox" style={{ width: 'auto' }} checked={!!adj.initial} onChange={(e) => setAdj({ ...adj, initial: e.target.checked })} /> Es inventario inicial (carga de apertura)</label>
+          {diff > 0 && after !== null && after >= adj.reserved && <div className="adj-source">
+            <b>¿De dónde salen estas {diff} unidades?</b>
+            <div className="pos-receipt" role="radiogroup" aria-label="Origen de las unidades">
+              <button type="button" role="radio" aria-checked={adj.source === 'in'} className={adj.source === 'in' ? 'selected' : ''} onClick={() => setAdj({ ...adj, source: 'in' })}><span><b>Entró mercadería</b><small>Llegó o ya la tenían sin cargar</small></span></button>
+              <button type="button" role="radio" aria-checked={adj.source === 'gain'} className={adj.source === 'gain' ? 'selected' : ''} onClick={() => setAdj({ ...adj, source: 'gain' })}><span><b>Sobrante al contar</b><small>Había más de lo que decía el sistema</small></span></button>
+            </div>
+            {!adj.source && <small className="muted">Elegí una opción para guardar: así las ganancias del negocio salen bien.</small>}
+          </div>}
         </Modal>
       })()}
       {scan && <Modal title="Escanear producto" onClose={() => setScan(false)}><Scanner onScan={(r) => { setF({ ...f, q: r.code }); setPage(1); setScan(false) }} onClose={() => setScan(false)} /></Modal>}

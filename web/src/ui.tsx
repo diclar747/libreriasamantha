@@ -150,7 +150,7 @@ export function Kpi({ label, value, sub, tone }: { label: string; value: ReactNo
 }
 
 // ---------------------------------------------------------------- Pedir un motivo / confirmar
-interface Ask { title: string; label?: string; confirm?: string; danger?: boolean; reason?: boolean; resolve: (v: string | null) => void }
+interface Ask { title: string; message?: ReactNode; label?: string; confirm?: string; danger?: boolean; reason?: boolean; resolve: (v: string | null) => void }
 const AskCtx = createContext<(o: Omit<Ask, 'resolve'>) => Promise<string | null>>(async () => null)
 export const useAsk = () => useContext(AskCtx)
 export function AskProvider({ children }: { children: ReactNode }) {
@@ -165,6 +165,7 @@ export function AskProvider({ children }: { children: ReactNode }) {
         <Modal title={ask.title} onClose={() => done(null)} footer={<>
           <button onClick={() => done(null)}>Cancelar</button>
           <button className={ask.danger ? 'danger' : 'primary'} disabled={ask.reason !== false && ask.reason !== undefined && text.trim().length < 3} onClick={() => done(text.trim() || 'ok')}>{ask.confirm ?? 'Confirmar'}</button></>}>
+          {ask.message && <div className="ask-message">{ask.message}</div>}
           {ask.reason !== undefined && <label>{ask.label ?? 'Motivo'}<textarea rows={3} autoFocus value={text} onChange={(e) => setText(e.target.value)} /></label>}
         </Modal>
       )}
