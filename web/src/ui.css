@@ -170,7 +170,7 @@ button.link { background: none; border: 0; color: var(--brand-text); padding: 0;
 
 /* ---- Panel lateral (detalle de venta): entra desde la derecha, alto completo */
 .modal-title { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-.modal-backdrop.panel-right { justify-content: flex-end; align-items: stretch; padding: 0; overflow: hidden; background: rgb(12 20 38 / 18%) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; animation: sd-fade .2s ease-out; }
+.modal-backdrop.panel-right { justify-content: flex-end; align-items: stretch; padding: 0; overflow: hidden; background: rgb(12 20 38 / 18%) !important; backdrop-filter: none !important; animation: sd-fade .2s ease-out; }
 .modal.panel-right { width: min(540px, 100%); height: 100dvh; max-height: 100dvh; border-radius: 22px 0 0 22px; animation: sd-in .26s cubic-bezier(.2, .8, .2, 1); box-shadow: -24px 0 60px rgb(0 0 0 / 22%); }
 .modal.panel-right .modal-head { padding: 18px 20px 16px 24px; }
 .modal.panel-right .modal-body { flex: 1; padding: 20px 24px 28px; align-content: start; overscroll-behavior: contain; }
