@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
 
+// Dirección con la que entró quien hace el pedido. PUBLIC_URL puede quedar vieja al cambiar de dominio, y un enlace muerto no sirve;
+// si se entra por la red local o por IP, no sirve para afuera y se usa PUBLIC_URL.
+export function publicBase(req: { headers: Record<string, unknown> }) {
+  const host = String(req.headers.host ?? '').toLowerCase()
+  return /^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) && !/\.(local|localhost|internal|lan)$/.test(host) ? 'https://' + host : PUBLIC_URL()
+}
 export const PUBLIC_URL = () => { const u = (process.env.PUBLIC_URL ?? 'http://localhost:5173').trim().replace(/\/+$/, ''); return /^https?:\/\//i.test(u) ? u : 'https://' + u }
 const mode = () => process.env.BANCARD_MODE ?? 'mock'
 const privateKey = () => process.env.BANCARD_PRIVATE_KEY ?? 'dev-private-key'

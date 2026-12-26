@@ -17,7 +17,8 @@ import { invoicingRoutes } from './invoicing.js'
 import { orderAdminRoutes, printRequestRoutes, shopRoutes, webhookRoutes } from './orders.js'
 import { agentRoutes, runAgent } from './agent.js'
 import { getSetting } from './services.js'
-import { chatRoutes, testChat, winsapWebhookRoutes } from './chatbot.js'
+import { chatRoutes, testChat } from './chatbot.js'
+import { whatsappRoutes, winsapWebhookRoutes } from './whatsapp.js'
 import { aiCredentials, aiRoutes } from './ai.js'
 import { profileRoutes } from './notifications.js'
 import { campaignAdminRoutes, campaignPublicRoutes } from './campaigns.js'
@@ -155,6 +156,7 @@ export function buildApp(db: Db, opts: { https?: { key: Buffer; cert: Buffer } }
       treasuryRoutes(priv, db)
       cashRoutes(priv, db)
       reportRoutes(priv, db)
+      whatsappRoutes(priv, db)
     })
   }, { prefix: '/api' })
 

@@ -5,6 +5,7 @@ import { createPool, migrate } from './db/client.js'
 import { releaseExpiredReservations } from './orders.js'
 import { flushOutbox } from './services.js'
 import { ensureDefaultPrompts } from './ai.js'
+import { syncWhatsapp } from './whatsapp.js'
 import { flushPushes } from './notifications.js'
 import { ensureInstallments, notifyUnpaidShipments } from './credit.js'
 import { runRecurringExpenses } from './routes/treasury.js'
@@ -30,4 +31,7 @@ if (httpsPort > 0) {
 setInterval(() => { runRecurringExpenses(db).catch((e) => app.log.error(e)); notifyUnpaidShipments(db).catch((e) => app.log.error(e)) }, 6 * 3600_000)
 notifyUnpaidShipments(db).catch((e) => app.log.error(e))
 setInterval(() => { flushPushes(db).catch((e) => app.log.error(e)) }, 5_000)
-setInterval(() => { releaseExpiredReservations(db).catch((e) => app.log.error(e)); flushOutbox(db).catch((e) => app.log.error(e)) }, 60_000)
+setInterval(() => { releaseExpiredReservations(db).catch((e) => app.log.error(e)) }, 60_000)
+// WhatsApp: la cola sale seguido (el dueño tiene que enterarse del pedido enseguida); la lectura de respaldo, cada minuto.
+setInterval(() => { flushOutbox(db).catch((e) => app.log.error(e)) }, 10_000)
+setInterval(() => { syncWhatsapp(db).catch((e) => app.log.error(e)) }, 60_000)

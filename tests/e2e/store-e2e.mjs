@@ -7,7 +7,7 @@ const ok = (n, c, x = '') => _ok(n, !!c, x)
 const tipear = async (loc, txt) => { await loc.click(); await loc.fill(''); await loc.pressSequentially(txt, { delay: 40 }) }
 async function comprar(label, { method, cityName, pay, rec }) {
   console.log('== Tienda (celular): compra ' + label)
-  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage()
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }); await ctx.route(/^https:\/\/wa\.me/, (r) => r.fulfill({ contentType: 'text/html', body: 'WhatsApp simulado' })); const p = await ctx.newPage()
   const errs = []; p.on('pageerror', (e) => errs.push(e.message)); p.on('response', (r) => { if (r.url().includes('/api/') && r.status() >= 500) errs.push('HTTP ' + r.status() + ' ' + r.url()) })
   await p.goto('http://127.0.0.1:5199/tienda', { waitUntil: 'networkidle' }); await p.waitForTimeout(600)
   await p.locator('.sf-add').first().click().catch(async () => { await p.locator('a[href*="/tienda/producto"]').first().click(); await p.waitForTimeout(800); await p.getByRole('button', { name: /Agregar al carrito/ }).first().click() }); await p.waitForTimeout(500)
@@ -24,7 +24,10 @@ async function comprar(label, { method, cityName, pay, rec }) {
   if (pay === 'transfer') await p.getByText(/Transferencia bancaria/).click(); if (pay === 'cod') await p.getByText(/Pago contra entrega/).click()
   ok('hay forma de pago elegible', true)
   const btn = p.getByRole('button', { name: /Confirmar pedido|Pagar ahora/ }); ok('botón habilitado', await btn.isEnabled())
-  await btn.click(); await p.waitForTimeout(2500)
+  await btn.click()
+  // al confirmar se pasa a WhatsApp; el cliente vuelve a la página de su pedido
+  if (pay !== 'bancard') { await p.waitForURL(/wa\.me/, { timeout: 15000 }); ok('abre WhatsApp con el pedido', /Pedido%20P-/.test(p.url())); await p.goBack() }
+  await p.waitForTimeout(2500)
   const url = p.url(); const body = await p.locator('body').innerText()
   ok('pedido creado (pantalla de seguimiento/gracias)', /P-\d{6}/.test(body) || /pedido/i.test(body), url + ' ' + body.slice(0, 150))
   const num = (body.match(/P-\d{6}/) ?? [])[0]

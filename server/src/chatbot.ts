@@ -254,16 +254,3 @@ export function chatRoutes(app: FastifyInstance, db: Db) {
     return { reply: await chatReply(db, 'web', b.sessionId, b.message) }
   })
 }
-
-export function winsapWebhookRoutes(app: FastifyInstance, db: Db) {
-  // Entrada de mensajes de WhatsApp vía Winsap. El formato exacto y la autenticación del webhook
-  // se ajustan cuando se confirme su documentación; el secreto compartido evita mensajes falsos.
-  app.post('/winsap', async (req, reply) => {
-    const secret = process.env.WINSAP_WEBHOOK_SECRET
-    if (secret && req.headers['x-webhook-secret'] !== secret) return reply.code(403).send({ error: 'Firma inválida' })
-    const b = z.object({ from: z.string().min(6), text: z.string().min(1).max(1000) }).parse(req.body)
-    const answer = await chatReply(db, 'whatsapp', b.from, b.text)
-    await enqueue(db, { phone: b.from, body: answer })
-    return { ok: true }
-  })
-}

@@ -46,11 +46,11 @@ export default function Automation() {
       )}
       {rows && tab === 'outbox' && (
         <div className="card">
-          <div className="row" style={{ marginBottom: 10 }}><button onClick={() => act('/outbox/flush', 'Cola procesada')}>Enviar pendientes</button><span className="muted">Modo simulado hasta conectar la API de Winsap. Los fallos se reintentan hasta 5 veces.</span></div>
+          <div className="row" style={{ marginBottom: 10 }}><button onClick={() => act('/outbox/flush', 'Cola procesada')}>Enviar pendientes</button><span className="muted">Los WhatsApp salen solos por Winsap. «No enviado» indica que WhatsApp no estaba conectado o que ese tipo de aviso está apagado en <Link to="/whatsapp?ver=conexion">WhatsApp → Conexión</Link>.</span></div>
           <table><thead><tr><th>Fecha</th><th>Para</th><th>Mensaje</th><th>Estado</th></tr></thead><tbody>
             {rows.map((m) => (
               <tr key={m.id}><td>{new Date(m.created_at).toLocaleString('es-PY')}</td><td>{m.audience}<div className="muted">{m.to_phone}</div></td><td>{m.body}</td>
-                <td><span className={'pill ' + (m.status === 'sent' ? 'ok' : m.status === 'failed' ? 'bad' : 'warn')}>{m.status}</span>{m.last_error && <div className="muted">{m.last_error}</div>}</td></tr>
+                <td><span className={'pill ' + (m.status === 'sent' ? 'ok' : m.status === 'failed' ? 'bad' : 'warn')}>{({ sent: 'Enviado', failed: 'Falló', queued: 'En cola', skipped: 'No enviado' } as Record<string, string>)[m.status] ?? m.status}</span>{m.last_error && <div className="muted">{m.last_error}</div>}</td></tr>
             ))}
             {!rows.length && <tr><td colSpan={4} className="muted">Sin mensajes</td></tr>}
           </tbody></table>

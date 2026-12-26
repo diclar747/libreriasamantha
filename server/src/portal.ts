@@ -1,3 +1,4 @@
+import { orderWhatsappUrl } from './ordermessage.js'
 import { createHash, randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import PDFDocument from 'pdfkit'
@@ -6,7 +7,7 @@ import { hashPassword, requirePerm, verifyPassword } from './auth.js'
 import { HttpError, withTx, type Db, type Tx } from './db/client.js'
 import { createOrder, orderInput, shopView } from './orders.js'
 import { flowFor, logOrder, NOTIF_TYPES, notifyCustomer, stageOf, STAGE_TEXT } from './orderflow.js'
-import { PUBLIC_URL } from './payments.js'
+import { PUBLIC_URL, publicBase } from './payments.js'
 import { getSetting } from './services.js'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -341,7 +342,7 @@ export function portalRoutes(app: FastifyInstance, db: Db) {
       payment: { status: o.payment_status, method: o.payment_method }, delivery: {
         method: o.delivery_method, address: o.address, city: o.city_name, department: o.department, neighborhood: o.neighborhood, reference: o.address_reference, recipientName: o.recipient_name ?? o.customer_name, recipientPhone: o.recipient_phone ?? o.phone,
         carrier: o.carrier, trackingNumber: o.tracking_number, trackingUrl: o.tracking_url, eta: dstr(o.eta_date), deliveredAt: o.delivered_at, receivedBy: o.received_by, note: o.customer_note, attempts: attempts.rows },
-      billing: { name: o.billing_name ?? o.customer_name, document: o.billing_ruc ?? o.ruc }, invoices: invoices.rows, returns: returns.rows, actions: await actions(o),
+      billing: { name: o.billing_name ?? o.customer_name, document: o.billing_ruc ?? o.ruc }, invoices: invoices.rows, returns: returns.rows, actions: await actions(o), whatsappUrl: o.delivery_status === 'delivered' ? null : await orderWhatsappUrl(db, o, publicBase(req)),
     }
   })
 
@@ -349,7 +350,7 @@ export function portalRoutes(app: FastifyInstance, db: Db) {
     const a = await auth(req)
     const body = orderInput.parse(req.body)
     const r = await createOrder(db, body, 'web', { accountId: a.id })
-    return reply.code(r.duplicate ? 200 : 201).send(r)
+    return reply.code(r.duplicate ? 200 : 201).send({ ...r, whatsappUrl: await orderWhatsappUrl(db, r.order, publicBase(req)) })
   })
   app.post('/account/orders/:number/cancel-request', async (req) => {
     const a = await auth(req)

@@ -23,5 +23,8 @@ node pos-dia-caja-e2e.mjs          # un día de caja en el iPad: 8 ventas seguid
 node product-dup-e2e.mjs           # nombre de producto repetido: avisa antes de crear o renombrar
 node reports-layout-e2e.mjs        # Reportes ordenados: selector arriba, Columnas flotante sin cortarse, los 22 reportes en PC/iPad/celular
 node sales-panel-e2e.mjs           # detalle de venta en panel a la derecha: posición, contenido, cierre, Devolución encima e impresión
+node fake-winsap.mjs &              # Winsap simulado en :3098 (dejarlo corriendo antes de testenv.sh); la copia nunca habla con el Winsap real
+node whatsapp-e2e.mjs              # conexión, avisos, mensajes firmados, estados, fallas, ritmo y permisos de WhatsApp
+node whatsapp-ui-e2e.mjs [pc|movil|tienda]  # tablero, chat, conexión y confirmación de compra que abre WhatsApp
 psql ... -f audit.sql              # auditoría solo lectura: stock = movimientos, ventas = cobros, facturas, contabilidad (0 filas = OK)
 ```

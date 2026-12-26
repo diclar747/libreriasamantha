@@ -4,7 +4,7 @@ import type React from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { gs, useApp } from '../api'
-import { fileToBase64, NumInput } from '../ui'
+import { fileToBase64, NumInput, SendByWhatsapp } from '../ui'
 import { Icon } from '../components/Icons'
 import ThemePicker from '../components/ThemePicker'
 import './store.css'
@@ -630,6 +630,9 @@ function Checkout() {
   }
   async function submit() {
     setBusy(true); setErr('')
+    // WhatsApp se abre al confirmar. En la computadora va en otra pestaña, que hay que abrir ya, con el clic, porque después de
+    // esperar al servidor el navegador la bloquea. En el teléfono se pasa directo a la aplicación.
+    const tab = f.pay !== 'bancard' && opts?.whatsapp && !matchMedia('(pointer: coarse)').matches ? window.open('', '_blank') : null
     const body = {
       customer: { name: f.name, phone: f.phone, email: f.email.trim(), ruc: f.ruc || null },
       items: items.map((i) => ({ productId: i.id, qty: i.qty })),
@@ -642,8 +645,12 @@ function Checkout() {
       localStorage.setItem('samantha.last-order', JSON.stringify({ number: r.order.number, token: r.order.lookup_token }))
       clear()
       const to = profile ? `/tienda/cuenta/pedidos/${r.order.number}` : `/tienda/pedido/${r.order.number}?token=${r.order.lookup_token}`
-      if (f.pay === 'bancard' && r.payment) window.location.href = r.payment.url; else nav(to)
-    } catch (e: any) { setErr(e.message); setBusy(false) }
+      if (f.pay === 'bancard' && r.payment) { window.location.href = r.payment.url; return }
+      nav(to)
+      const wa = r.whatsappUrl as string | null
+      if (wa && tab && !tab.closed) { tab.opener = null; tab.location.replace(wa) }
+      else { tab?.close(); if (wa) setTimeout(() => { window.location.href = wa }, 500) } // primero queda cargada la página del pedido: es la que se ve al volver
+    } catch (e: any) { tab?.close(); setErr(e.message); setBusy(false) }
   }
   if (!items.length) return <p className="muted">Tu carrito está vacío. <Link to="/tienda">Ver productos</Link></p>
   return (
@@ -694,6 +701,7 @@ function Checkout() {
         <div className="st-line"><span>Envío</span><b>{f.method === 'delivery' && !quote ? 'Elegí tu ciudad' : quote?.free && f.method === 'delivery' ? 'Gratis' : gs(fee)}</b></div>
         <div className="st-line"><b>Total</b><b className="st-price">{gs(total - discount + fee)}</b></div>
         <p className="muted">{f.pay === 'transfer' ? 'Reservamos tu pedido por un tiempo para que hagas la transferencia y subas el comprobante.' : f.pay === 'cod' ? 'Pagás en efectivo cuando recibís tu pedido. Lo confirmamos antes de enviarlo.' : 'Reservamos tu stock mientras pagás. Al confirmarse el pago te avisamos por WhatsApp.'}</p>
+        {f.pay !== 'bancard' && opts?.whatsapp && <p className="muted">Al confirmar se abre tu WhatsApp con el pedido ya escrito: tocá <b>Enviar</b> y nos llega al instante.</p>}
         {!emailOk && <p className="st-warn">{f.email.trim() ? 'Revisá el correo: no parece válido.' : 'Falta tu correo electrónico: ahí te enviamos la factura.'}</p>}
         <button className="primary" disabled={busy || f.name.length < 2 || f.phone.length < 6 || !deliveryOk || !emailOk} onClick={submit}>{busy ? 'Procesando…' : f.pay === 'bancard' ? 'Pagar ahora' : 'Confirmar pedido'}</button>
       </div>
@@ -764,6 +772,7 @@ function OrderStatus() {
         <p><span className={'pill ' + (o.payment_status === 'approved' ? 'ok' : o.payment_status === 'rejected' ? 'bad' : 'warn')}>{PAY[o.payment_status]}</span> {o.status === 'cancelled' ? <span className="pill bad">Cancelado</span> : <span className="pill">{DEL[o.delivery_status]}</span>}</p>
         {o.delivery_method === 'delivery' && <p className="muted">Delivery a {o.city ?? ''}{o.address ? ' · ' + o.address : ''}</p>}
         {o.exception && <p className="muted">{o.exception}</p>}
+        <SendByWhatsapp url={o.whatsapp_url} />
         {o.items.map((i: any, n: number) => <div key={n} className="st-line"><span>{i.qty} x {i.name}</span><b>{gs(i.unit_price * i.qty)}</b></div>)}
         {o.pending_payment_ref && o.payment_status !== 'approved' && o.status !== 'cancelled' && o.payment_method !== 'transfer' && <Link to={`/pay/${o.pending_payment_ref}`}><button className="primary">Ir a pagar</button></Link>}
         {o.payment_method === 'transfer' && o.payment_status === 'in_review' && <div className="card" style={{ background: 'var(--surface-2)' }}><b>Recibimos tu comprobante.</b> Lo estamos revisando; te avisamos por WhatsApp apenas confirmemos la transferencia. Mientras tanto, tu pedido queda reservado.</div>}

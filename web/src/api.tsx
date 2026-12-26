@@ -110,6 +110,7 @@ export const canSee: Record<string, string[]> = {
   '/cash': ['owner', 'admin', 'cashier'],
   '/workorders': ['owner', 'admin', 'cashier', 'seller', 'support'],
   '/orders': ['owner', 'admin', 'cashier', 'warehouse', 'support'],
+  '/whatsapp': ['owner', 'admin', 'cashier', 'support'],
   '/delivery': ['owner', 'admin', 'cashier', 'warehouse', 'support'],
   '/accounting': ['owner', 'admin', 'accountant'],
   '/automation': ['owner', 'admin', 'accountant', 'buyer'],

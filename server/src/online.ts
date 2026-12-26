@@ -7,7 +7,8 @@ import { notify } from './notifications.js'
 import { logOrder, notifyCustomer } from './orderflow.js'
 import { fulfillOrder } from './orders.js'
 import { cardAvailable, isMock } from './payments.js'
-import { createInvoice, enqueue, getSetting, submitInvoice } from './services.js'
+import { storePhones } from './ordermessage.js'
+import { createInvoice, getSetting, submitInvoice } from './services.js'
 
 const publicAccount = 'id, name, bank_name, account_number, holder, holder_document, account_type, alias, instructions, is_demo'
 
@@ -41,7 +42,8 @@ export function onlineShopRoutes(app: FastifyInstance, db: Db) {
   app.get('/payment-options', async () => {
     const { rows } = await db.query(`SELECT ${publicAccount} FROM money_accounts WHERE kind = 'bank' AND active AND online_enabled ORDER BY id`)
     const shop = await getSetting(db, 'shop')
-    return { card: { enabled: cardAvailable(), demo: isMock() }, cod: { enabled: !!shop.codEnabled }, transfer: { enabled: rows.length > 0, accounts: rows, reserveHours: Number(shop.transferReserveHours ?? 24) } }
+    const { cfg, store } = await storePhones(db)
+    return { card: { enabled: cardAvailable(), demo: isMock() }, cod: { enabled: !!shop.codEnabled }, transfer: { enabled: rows.length > 0, accounts: rows, reserveHours: Number(shop.transferReserveHours ?? 24) }, whatsapp: cfg.storeRedirect && !!store }
   })
 
   // El cliente sube el comprobante de su transferencia; el pedido queda "en revisión" con el stock reservado.
@@ -146,8 +148,7 @@ export function onlineAdminRoutes(app: FastifyInstance, db: Db) {
       await tx.query(`UPDATE payment_proofs SET status = 'rejected', reviewed_by = $2, reviewed_at = now(), review_reason = $3 WHERE id = $1`, [id, req.user!.id, reason])
       await tx.query(`UPDATE orders SET payment_status = 'rejected' WHERE id = $1 AND payment_status = 'in_review'`, [ord[0].id])
       await logOrder(tx, ord[0].id, { kind: 'payment', from: 'in_review', to: 'rejected', title: 'Comprobante rechazado', note: reason, userId: req.user!.id })
-      await notifyCustomer(tx, ord[0], { type: 'payment', title: 'No pudimos validar tu comprobante', body: `${reason}. Podés subir uno nuevo.`, dedupeKey: `proof-no:${id}` })
-      await enqueue(tx, { phone: ord[0].phone, dedupeKey: `proof-rej:${id}`, body: `No pudimos validar tu comprobante del pedido ${ord[0].number}: ${reason}. Podés subir uno nuevo desde el seguimiento del pedido (tu stock sigue reservado por un tiempo).` })
+      await notifyCustomer(tx, ord[0], { type: 'payment', title: 'No pudimos validar tu comprobante', body: `${reason}. Podés subir uno nuevo desde el seguimiento del pedido.`, dedupeKey: `proof-no:${id}` })
       await tx.query(`INSERT INTO audit_log (user_id, action, entity, entity_id, detail) VALUES ($1,'order.proof_rejected','order',$2,$3)`, [req.user!.id, ord[0].id, JSON.stringify({ proofId: id, reason })])
     })
     return { ok: true }

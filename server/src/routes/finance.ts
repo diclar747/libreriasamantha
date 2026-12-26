@@ -144,7 +144,7 @@ export function financeRoutes(app: FastifyInstance, db: Db) {
           (SELECT COUNT(*) FROM invoices WHERE status <> 'approved')::int AS invoices_pending,
           (SELECT COUNT(*) FROM replenishments WHERE status = 'open')::int AS replenishments,
           (SELECT COUNT(*) FROM work_orders WHERE status IN ('quote','approved','in_progress','ready'))::int AS work_orders,
-          (SELECT COUNT(*) FROM outbox WHERE status <> 'sent')::int AS messages_pending`),
+          (SELECT COUNT(*) FROM outbox WHERE status IN ('queued','failed') AND created_at > now() - interval '7 days')::int AS messages_pending`),
       db.query(`SELECT channel, COALESCE(SUM(total),0) AS total FROM sales WHERE status = 'completed' AND created_at >= now() - interval '30 days' GROUP BY channel ORDER BY 2 DESC`),
       db.query(`SELECT COALESCE(SUM(balance),0) AS total FROM suppliers`),
     ])

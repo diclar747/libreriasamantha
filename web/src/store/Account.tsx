@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { gs, useApp } from '../api'
-import { fileToBase64, NumInput } from '../ui'
+import { fileToBase64, NumInput, SendByWhatsapp } from '../ui'
 import './account.css'
 
 // ---------------------------------------------------------------- API del cliente (sesión propia, separada de la del personal)
@@ -368,6 +368,7 @@ function OrderDetail() {
         {o.cancelRequested && <p className="pill warn acc-msg">Solicitaste cancelar este pedido: lo estamos revisando.</p>}
         {o.status !== 'cancelled' && <ol className="acc-progress">{o.progress.map((p: any) => <li key={p.stage} className={(p.done ? 'done ' : '') + (p.current ? 'current' : '')}><i>{p.done ? '✓' : ''}</i><b>{p.label}</b><small>{p.at ? fmtDT(p.at) : ''}</small></li>)}</ol>}</div>
 
+      <SendByWhatsapp url={o.whatsappUrl} />
       <div className="acc-actions">
         {has('pay') && <button className="primary" onClick={pay}>Completar el pago</button>}{has('proof') && <button className="primary" onClick={() => setPanel('proof')}>Subir comprobante</button>}
         {has('cancel') && <button onClick={() => setPanel('cancel')}>Solicitar cancelación</button>}{has('return') && <button onClick={() => setPanel('return')}>Solicitar devolución</button>}

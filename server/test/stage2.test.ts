@@ -126,7 +126,7 @@ describe('Tienda en línea, reservas y pagos', () => {
     expect((await call('cash', 'POST', `/orders/${id}/delivery`, { status: 'ready' })).status).toBe(200)
     expect((await call('cash', 'POST', `/orders/${id}/delivery`, { status: 'delivered', receivedBy: 'Cliente' })).status).toBe(200)
     const flushed = await flushOutbox(db)
-    expect(flushed.sent).toBeGreaterThan(0)
+    expect(flushed.attempted).toBeGreaterThan(0) // sin Winsap conectado quedan como «no enviado», no como enviados
   })
 
   it('una reserva vencida libera el stock; un pago tardío sin stock abre una excepción', async () => {

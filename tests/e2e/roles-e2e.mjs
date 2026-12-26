@@ -1,7 +1,7 @@
 import { chromium } from './pw/node_modules/playwright/index.mjs'
 import { call, login, ok, summary } from './t-lib.mjs'
 const b = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1187/chrome-linux/chrome', args: ['--no-sandbox'] })
-const ROUTES = ['/admin', '/pos', '/sales', '/cash', '/orders', '/delivery', '/workorders', '/finanzas', '/gastos', '/reports', '/products', '/inventory', '/purchases', '/suppliers', '/customers', '/accounting', '/automation', '/prompts', '/settings']
+const ROUTES = ['/admin', '/pos', '/sales', '/cash', '/orders', '/whatsapp', '/delivery', '/workorders', '/finanzas', '/gastos', '/reports', '/products', '/inventory', '/purchases', '/suppliers', '/customers', '/accounting', '/automation', '/prompts', '/settings']
 const roles = [['caja', 'caja1234', 'cashier'], ['compras', 'compras1234', 'buyer'], ['deposito', 'deposito1234', 'warehouse'], ['web', null, 'support']]
 for (const [u, pw, role] of roles) {
   if (!pw) continue

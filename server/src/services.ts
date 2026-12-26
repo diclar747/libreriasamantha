@@ -8,6 +8,7 @@ type Q = Db | Tx
 import { notify } from './notifications.js'
 import { cancelar, consultarRuc, emitir, kudeAnnulment, type CancelResult, type FacturaPayload, type EmitResult } from './oietema.js'
 import { deleteSecret, getSecret, setSecret } from './secrets.js'
+import { flushWhatsapp } from './whatsapp.js'
 
 export async function getSetting<T = any>(q: Q, key: string): Promise<T> {
   const { rows } = await q.query('SELECT value FROM settings WHERE key = $1', [key])
@@ -213,33 +214,21 @@ export async function cancelAtProvider(db: Db, invoiceId: number, reason: string
 }
 
 // ---------------------------------------------------------------- Mensajería (Winsap)
-export async function enqueue(q: Q, m: { phone?: string | null; audience?: 'customer' | 'supplier' | 'manager'; body: string; dedupeKey?: string }) {
+export async function enqueue(q: Q, m: { phone?: string | null; audience?: 'customer' | 'supplier' | 'manager' | 'owner'; body: string; dedupeKey?: string; kind?: 'auto' | 'bot' | 'test' }) {
   await q.query(
-    `INSERT INTO outbox (to_phone, audience, body, dedupe_key) VALUES ($1,$2,$3,$4) ON CONFLICT (dedupe_key) DO NOTHING`,
-    [m.phone ?? null, m.audience ?? 'customer', m.body, m.dedupeKey ?? null])
+    `INSERT INTO outbox (to_phone, audience, body, dedupe_key, kind) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (dedupe_key) DO NOTHING`,
+    [m.phone ?? null, m.audience ?? 'customer', m.body, m.dedupeKey ?? null, m.kind ?? 'auto'])
 }
 
-// Sender de Winsap: se conecta cuando se confirme su API (envío, webhooks, estados). Por ahora "mock".
+// Vacía la cola: los WhatsApp salen por Winsap (whatsapp.ts); el correo sigue simulado hasta configurar un proveedor SMTP.
 export async function flushOutbox(db: Db) {
-  const { rows } = await db.query(`SELECT * FROM outbox WHERE status = 'queued' AND attempts < 5 ORDER BY id LIMIT 50`)
-  let sent = 0
+  const wa = await flushWhatsapp(db)
+  const { rows } = await db.query(`SELECT * FROM outbox WHERE status = 'queued' AND channel = 'email' AND attempts < 5 ORDER BY id LIMIT 50`)
   for (const m of rows) {
-    try {
-      if (m.channel === 'email') {
-        // Correo: queda en modo simulado hasta configurar un proveedor SMTP.
-        if (!m.to_email) throw new Error('Sin correo de destino')
-        await db.query(`UPDATE outbox SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1`, [m.id])
-        sent++; continue
-      }
-      if (process.env.WINSAP_MODE && process.env.WINSAP_MODE !== 'mock') throw new Error('Winsap real pendiente de configuración')
-      if (!m.to_phone && m.audience !== 'manager') throw new Error('Sin teléfono de destino')
-      await db.query(`UPDATE outbox SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1`, [m.id])
-      sent++
-    } catch (e: any) {
-      await db.query(`UPDATE outbox SET attempts = attempts + 1, last_error = $2, status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE 'queued' END WHERE id = $1`, [m.id, e.message])
-    }
+    await db.query(`UPDATE outbox SET status = $2, sent_at = CASE WHEN $2 = 'sent' THEN now() END, attempts = attempts + 1, last_error = $3 WHERE id = $1`,
+      [m.id, m.to_email ? 'sent' : 'failed', m.to_email ? null : 'Sin correo de destino'])
   }
-  return { sent, attempted: rows.length }
+  return { sent: wa.sent + rows.filter((m) => m.to_email).length, skipped: wa.skipped, attempted: wa.attempted + rows.length }
 }
 
 // ---------------------------------------------------------------- Reposición y alertas de stock bajo

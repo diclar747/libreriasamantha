@@ -2,7 +2,7 @@ import pkg from '/tmp/pwcore/node_modules/playwright-core/index.js'; const { chr
 import { login } from './t-lib.mjs'
 const tk = await login('admin', 'admin1234')
 const b = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1187/chrome-linux/chrome', args: ['--no-sandbox'] })
-const ROUTES = ['/admin', '/pos', '/sales', '/cash', '/orders', '/delivery', '/workorders', '/finanzas', '/gastos', '/reports', '/products', '/inventory', '/purchases', '/suppliers', '/customers', '/accounting', '/automation', '/prompts', '/settings', '/profile']
+const ROUTES = ['/admin', '/pos', '/sales', '/cash', '/orders', '/whatsapp', '/delivery', '/workorders', '/finanzas', '/gastos', '/reports', '/products', '/inventory', '/purchases', '/suppliers', '/customers', '/accounting', '/automation', '/prompts', '/settings', '/profile']
 const STORE = ['/tienda', '/tienda/carrito', '/tienda/checkout', '/tienda/ingresar', '/tienda/registro', '/tienda/recuperar', '/tienda/pedido', '/tienda/listas', '/tienda/impresiones', '/tienda/cuenta', '/tienda/cuenta/pedidos', '/tienda/cuenta/perfil', '/tienda/cuenta/direcciones', '/tienda/cuenta/favoritos']
 const issues = []
 for (const [size, [w, h]] of Object.entries({ phone: [390, 844], desk: [1440, 900] })) {

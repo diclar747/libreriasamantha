@@ -22,6 +22,7 @@ import Sales from './pages/Sales'
 import Suppliers from './pages/Suppliers'
 import WorkOrders from './pages/WorkOrders'
 import Orders from './pages/Orders'
+import WhatsApp from './pages/WhatsApp'
 import Delivery from './pages/Delivery'
 import Accounting from './pages/Accounting'
 import Automation from './pages/Automation'
@@ -45,7 +46,7 @@ import './corporate.css'
 type Item = [path: string, label: string, icon: IconName]
 const NAV: { group: string; items: Item[] }[] = [
   { group: '', items: [['/admin', 'Panel', 'home']] },
-  { group: 'Venta', items: [['/pos', 'Punto de venta', 'pos'], ['/sales', 'Ventas', 'receipt'], ['/facturacion', 'Facturación electrónica', 'invoice'], ['/cash', 'Caja', 'wallet'], ['/orders', 'Pedidos en línea', 'bag'], ['/delivery', 'Delivery', 'truck'], ['/workorders', 'Impresiones', 'print']] },
+  { group: 'Venta', items: [['/pos', 'Punto de venta', 'pos'], ['/sales', 'Ventas', 'receipt'], ['/facturacion', 'Facturación electrónica', 'invoice'], ['/cash', 'Caja', 'wallet'], ['/orders', 'Pedidos en línea', 'bag'], ['/whatsapp', 'WhatsApp', 'whatsapp'], ['/delivery', 'Delivery', 'truck'], ['/workorders', 'Impresiones', 'print']] },
   { group: 'Dinero', items: [['/finanzas', 'Dinero y cuentas', 'transfer'], ['/gastos', 'Gastos', 'receipt'], ['/reports', 'Reportes', 'receipt']] },
   { group: 'Inventario', items: [['/products', 'Productos e inventario', 'box'], ['/inventory', 'Conteo de inventario', 'camera'], ['/purchases', 'Compras', 'truck'], ['/suppliers', 'Proveedores', 'factory']] },
   { group: 'Gestión', items: [['/customers', 'Clientes y crédito', 'users'], ['/accounting', 'Contabilidad', 'book'], ['/automation', 'Automatización', 'bolt'], ['/campaigns', 'Campañas push', 'bell'], ['/prompts', 'Asistente con IA', 'sparkle'], ['/settings', 'Configuración', 'gear']] },
@@ -56,7 +57,7 @@ const BOTTOM_PRIORITY = ['/admin', '/pos', '/orders', '/products', '/purchases',
 
 const PAGES: [string, React.ReactElement][] = [
   ['/pos', <Pos />], ['/sales', <Sales />], ['/facturacion', <Invoicing />], ['/products', <Products />], ['/purchases', <Purchases />], ['/suppliers', <Suppliers />],
-  ['/customers', <Customers />], ['/cash', <Cash />], ['/workorders', <WorkOrders />], ['/orders', <Orders />], ['/delivery', <Delivery />],
+  ['/customers', <Customers />], ['/cash', <Cash />], ['/workorders', <WorkOrders />], ['/orders', <Orders />], ['/whatsapp', <WhatsApp />], ['/delivery', <Delivery />],
   ['/accounting', <Accounting />], ['/finanzas', <Finance />], ['/gastos', <ExpensesPage />], ['/reports', <Reports />], ['/inventory', <Inventory />], ['/automation', <Automation />], ['/campaigns', <Campaigns />], ['/prompts', <Prompts />], ['/settings', <Settings />],
 ]
 

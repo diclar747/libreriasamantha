@@ -25,7 +25,7 @@ Stack: Node + TypeScript, Fastify, PostgreSQL (`pg`), React + Vite.
 | Facturación y notas de crédito con numeración, estados y reintentos | Listo en **modo simulado**; SIFEN real requiere timbrado, certificado y habilitación DNIT |
 | Tienda en línea, carrito, delivery/retiro, reservas con vencimiento, seguimiento, SEO básico (sitemap, robots, títulos) | Listo |
 | Pagos en línea (Bancard vPOS): firma de confirmación, idempotencia, pago tardío, reembolso | Listo en **modo simulado**; falta conectar credenciales y verificar contra la documentación de Bancard |
-| Mensajería (Winsap): cola con reintentos y webhook de entrada | Listo en **modo simulado**; falta confirmar la API de Winsap |
+| WhatsApp (Winsap): tablero de pedidos y chats, aviso al dueño y al cliente, envío del pedido desde la tienda | Listo; la clave se carga en **WhatsApp → Conexión** y el QR se escanea en el panel de Winsap (su API no lo entrega). Sin clave, los avisos quedan como «no enviado» |
 | Chatbot (web y WhatsApp): buscar, carrito, listas escolares, pedido + enlace de pago, estado, presupuesto de impresión | Listo con reglas; el punto de enchufe `chatReply` permite usar un modelo de IA |
 | Reposición con aprobación, sin avisos repetidos | Listo |
 | Órdenes de trabajo de impresión con anticipo | Listo |
@@ -48,7 +48,7 @@ Stack: Node + TypeScript, Fastify, PostgreSQL (`pg`), React + Vite.
 - **Portal del cliente**: cuenta con correo verificado, direcciones, datos de facturación, favoritos, pedidos con línea de progreso, devoluciones y notificaciones; el personal gestiona estados, envíos, notas internas y devoluciones desde Pedidos de la tienda. Clientes de ejemplo: `npx tsx src/db/demo-customers.ts` (ana@cliente.test, luis@cliente.test, maria@cliente.test · Cliente123).
 
 ## Variables de entorno
-`DATABASE_URL`, `PORT`, `PUBLIC_URL` (enlaces de pago), `BANCARD_MODE` / `BANCARD_PRIVATE_KEY`, `WINSAP_MODE` / `WINSAP_WEBHOOK_SECRET`.
+`DATABASE_URL`, `PORT`, `PUBLIC_URL` (enlaces de pago), `BANCARD_MODE` / `BANCARD_PRIVATE_KEY`, `WINSAP_BASE` (solo para pruebas: dirección de un Winsap simulado; la clave se carga en la pantalla WhatsApp).
 
 ## Pendiente antes de producción
-Credenciales y contrato de Bancard y Winsap, habilitación SIFEN, validar plan de cuentas y cierres con el contador, modo sin conexión del POS (decisión de negocio), copias de seguridad, HTTPS/dominio, y cambiar las contraseñas de desarrollo.
+Credenciales y contrato de Bancard, habilitación SIFEN, validar plan de cuentas y cierres con el contador, modo sin conexión del POS (decisión de negocio), copias de seguridad, HTTPS/dominio, y cambiar las contraseñas de desarrollo.

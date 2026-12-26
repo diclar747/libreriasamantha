@@ -16,7 +16,7 @@ const NEXT = (o: any): [string, string][] => ({
 
 const STAGE_KIND: Record<string, string> = { pending: 'warn', confirmed: 'ok', preparing: 'warn', ready_to_ship: 'ok', shipped: 'warn', ready_pickup: 'ok', delivered: 'ok', picked_up: 'ok', cancelled: 'bad' }
 
-function OrderDetail({ id, onClose, onChange }: { id: number; onClose: () => void; onChange: () => void }) {
+export function OrderDetail({ id, onClose, onChange }: { id: number; onClose: () => void; onChange: () => void }) {
   const { user, toast } = useApp()
   const ask = useAsk()
   const d = useQuery<any>(`/orders/${id}`)
