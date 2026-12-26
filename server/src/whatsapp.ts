@@ -10,6 +10,7 @@ import { storePhones, waConfig } from './ordermessage.js'
 import { publicBase } from './payments.js'
 import { deleteSecret, getSecret, setSecret } from './secrets.js'
 import { enqueue, getSetting } from './services.js'
+import { linkError, linkMedia, linkOpen, linkQr, linkSend, linkedNumber, newMessageId, startLink, unlink, type LinkMessage } from './walink.js'
 import { WinsapError, normPhone, winsap, winsapMedia, type WinsapMessage } from './winsap.js'
 
 type Q = Db | Tx
@@ -23,6 +24,9 @@ const RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3
 // Estado de la conexión (no son preferencias): cursor de lectura, último error, última actividad.
 const getState = (q: Q) => getSetting(q, 'whatsapp_state')
 const setState = (q: Q, patch: object) => q.query(`INSERT INTO settings (key, value) VALUES ('whatsapp_state', $1) ON CONFLICT (key) DO UPDATE SET value = settings.value || $1`, [JSON.stringify(patch)])
+// Dos formas de conectar: el QR propio (la normal) o una cuenta de Winsap. Se usa una sola a la vez.
+const viaWinsap = async (q: Q) => (await getState(q)).provider === 'winsap'
+const configured = async (db: Db) => (await viaWinsap(db)) ? !!(await getSecret(db, KEY)) : !!(await linkedNumber(db))
 const preview = (type: string, text?: string | null) => text?.trim() || ({ image: '📷 Foto', video: '🎬 Video', audio: '🎤 Audio', voice: '🎤 Nota de voz', document: '📎 Documento', sticker: 'Sticker', location: '📍 Ubicación' } as Record<string, string>)[type] || 'Mensaje'
 
 // ---------------------------------------------------------------- Conversaciones
@@ -51,23 +55,27 @@ async function updateStatus(q: Q, m: WinsapMessage) {
 }
 
 // Guarda un mensaje de Winsap (aviso o lectura de respaldo). Devuelve la conversación solo si es un mensaje entrante nuevo.
-export async function storeMessage(q: Q, m: WinsapMessage): Promise<{ conversation: any; recent: boolean } | null> {
+export async function storeMessage(q: Q, m: LinkMessage): Promise<{ conversation: any; recent: boolean } | null> {
   const media = JSON.stringify(m.media ?? [])
   if (m.direction === 'outgoing') {
     if (await updateStatus(q, m)) return null
-    // Enviado por otro programa con la misma cuenta de Winsap: solo se suma si ya hay una conversación con esa persona.
+    // Escrito desde el teléfono (o por otro programa con la misma cuenta): solo se suma si ya hay una conversación con esa persona.
     const { rows } = await q.query('SELECT id FROM wa_conversations WHERE key = $1 OR chat_id = $2 LIMIT 1', [normPhone(m.to), m.chat_id])
     if (!rows[0]) return null
-    const ins = await q.query(`INSERT INTO wa_messages (conversation_id, provider_id, direction, type, body, media, status, error, created_at) VALUES ($1,$2,'outgoing',$3,$4,$5,$6,$7,$8) ON CONFLICT (provider_id) DO NOTHING RETURNING id`,
-      [rows[0].id, m.id, m.type, m.text, media, m.status, m.error, m.created_at])
-    if (ins.rows[0]) await touch(q, rows[0].id, { text: preview(m.type, m.text), direction: 'outgoing', at: m.created_at })
+    const ins = await q.query(`INSERT INTO wa_messages (conversation_id, provider_id, direction, type, body, media, status, error, created_at, raw) VALUES ($1,$2,'outgoing',$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (provider_id) DO NOTHING RETURNING id`,
+      [rows[0].id, m.id, m.type, m.text, media, m.status, m.error, m.created_at, m.raw ?? null])
+    if (ins.rows[0]) {
+      await touch(q, rows[0].id, { text: preview(m.type, m.text), direction: 'outgoing', at: m.created_at })
+      // Ya le contestaron: deja de estar «en espera» y sin leer.
+      await q.query(`UPDATE wa_conversations SET unread = 0, stage = CASE WHEN stage = 'waiting' THEN 'processing' ELSE stage END WHERE id = $1 AND (last_in_at IS NULL OR last_in_at <= $2)`, [rows[0].id, m.created_at])
+    }
     return null
   }
   const conv = await conversationFor(q, { phone: m.from, chatId: m.chat_id, name: m.name })
   if (!conv) return null
   const { rows } = await q.query(
-    `INSERT INTO wa_messages (conversation_id, provider_id, direction, type, body, media, status, created_at) VALUES ($1,$2,'incoming',$3,$4,$5,'received',$6)
-     ON CONFLICT (provider_id) DO UPDATE SET media = EXCLUDED.media RETURNING id, (xmax = 0) AS inserted`, [conv.id, m.id, m.type, m.text, media, m.created_at])
+    `INSERT INTO wa_messages (conversation_id, provider_id, direction, type, body, media, status, created_at, raw) VALUES ($1,$2,'incoming',$3,$4,$5,'received',$6,$7)
+     ON CONFLICT (provider_id) DO UPDATE SET media = EXCLUDED.media RETURNING id, (xmax = 0) AS inserted`, [conv.id, m.id, m.type, m.text, media, m.created_at, m.raw ?? null])
   if (!rows[0].inserted) return null
   // Lo que viene del historial entra ya leído; solo lo de las últimas 24 horas pide atención.
   const recent = Date.now() - new Date(m.created_at).getTime() < 24 * 3600_000
@@ -104,10 +112,13 @@ async function onIncoming(db: Db, m: WinsapMessage, r: { conversation: any; rece
 // Manda los WhatsApp en cola. Cada fila se «toma» antes de enviarla, así dos procesos a la vez no la mandan dos veces;
 // además Winsap descarta repetidos por `reference`.
 export async function flushWhatsapp(db: Db) {
-  const { rows: ids } = await db.query(`SELECT id FROM outbox WHERE status = 'queued' AND channel = 'whatsapp' AND (next_try_at IS NULL OR next_try_at <= now()) ORDER BY (kind = 'chat') DESC, id LIMIT 50`)
+  const direct = !(await viaWinsap(db)), linked = direct && !!(await linkedNumber(db))
+  // Vinculado pero reconectando (o la conexión la tiene otro proceso): se espera; solo se cierran los vencidos.
+  const wait = linked && !linkOpen()
+  const { rows: ids } = await db.query(`SELECT id FROM outbox WHERE status = 'queued' AND channel = 'whatsapp' AND ${wait ? `created_at < now() - interval '${MAX_AGE_H} hours' AND` : ''} (next_try_at IS NULL OR next_try_at <= now()) ORDER BY (kind = 'chat') DESC, id LIMIT 50`)
   const out = { sent: 0, skipped: 0, attempted: ids.length }
   if (!ids.length) return out
-  const key = await getSecret(db, KEY)
+  const key = direct ? null : await getSecret(db, KEY)
   const { cfg, owner } = await storePhones(db)
   for (const { id } of ids) {
     const { rows } = await db.query(`UPDATE outbox SET claimed_at = now() WHERE id = $1 AND status = 'queued' AND (claimed_at IS NULL OR claimed_at < now() - interval '1 minute') RETURNING *`, [id])
@@ -118,7 +129,7 @@ export async function flushWhatsapp(db: Db) {
       await db.query(`UPDATE wa_messages SET status = 'failed', error = $2 WHERE outbox_id = $1`, [id, why])
       if (status === 'skipped') out.skipped++
     }
-    if (!key) { await close('skipped', 'WhatsApp no está conectado'); continue }
+    if (!key && !linked) { await close('skipped', 'WhatsApp no está conectado'); continue }
     if (m.kind === 'auto') {
       const on = { owner: cfg.notifyOwner, customer: cfg.notifyCustomers, manager: cfg.notifyManager, supplier: cfg.notifySuppliers }[m.audience as 'owner']
       if (!on) { await close('skipped', 'Este tipo de aviso está apagado'); continue }
@@ -130,7 +141,8 @@ export async function flushWhatsapp(db: Db) {
     const { rows: r } = await db.query(`SELECT COUNT(*)::int AS n FROM outbox WHERE channel = 'whatsapp' AND id <> $1 AND ((provider_id IS NOT NULL AND sent_at > now() - interval '1 minute') OR (status = 'queued' AND claimed_at > now() - interval '1 minute'))`, [id])
     if (r[0].n >= PER_MINUTE + (m.kind === 'chat' ? 4 : 0)) { await db.query(`UPDATE outbox SET claimed_at = NULL, next_try_at = now() + interval '20 seconds' WHERE id = $1`, [id]); continue }
     try {
-      const { message } = await winsap<{ message: WinsapMessage }>(key, 'POST', '/whatsapp/messages', { to, text: String(m.body).slice(0, 4096), reference: REF + id, expires_in: m.kind === 'auto' ? 21600 : 3600 })
+      if (direct && out.sent) await new Promise((r) => setTimeout(r, 1500)) // de a uno, como lo haría una persona
+      const { message } = direct ? { message: await sendDirect(db, m, to) } : await winsap<{ message: WinsapMessage }>(key!, 'POST', '/whatsapp/messages', { to, text: String(m.body).slice(0, 4096), reference: REF + id, expires_in: m.kind === 'auto' ? 21600 : 3600 })
       out.sent++
       await db.query(`UPDATE outbox SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL, claimed_at = NULL, provider_id = $2, delivery = COALESCE(delivery, $3) WHERE id = $1`, [id, message.id, message.status])
       if (m.audience === 'customer') await saveOutgoing(db, m, message)
@@ -145,6 +157,16 @@ export async function flushWhatsapp(db: Db) {
     }
   }
   return out
+}
+
+// El id se decide y se guarda antes de mandar: así la confirmación encuentra su mensaje aunque llegue enseguida,
+// y un reintento usa el mismo id, que WhatsApp no muestra dos veces.
+async function sendDirect(db: Db, m: any, to: string): Promise<WinsapMessage> {
+  const id = m.provider_id ?? newMessageId()
+  await db.query('UPDATE outbox SET provider_id = $2 WHERE id = $1', [m.id, id])
+  await linkSend(to, String(m.body).slice(0, 4096), id)
+  const { rows } = await db.query('SELECT delivery FROM outbox WHERE id = $1', [m.id])
+  return { id, direction: 'outgoing', type: 'text', status: rows[0]?.delivery ?? 'queued', error: null, from: null, to, chat_id: to.includes('@') ? to : null, name: null, text: m.body, reference: null, created_at: new Date().toISOString() }
 }
 
 // Lo que sale hacia un cliente también se ve en su conversación.
@@ -162,7 +184,7 @@ async function saveOutgoing(db: Db, m: any, w: WinsapMessage) {
 let syncing = false
 export async function syncWhatsapp(db: Db) {
   const key = await getSecret(db, KEY)
-  if (!key || syncing) return
+  if (!key || syncing || !(await viaWinsap(db))) return
   syncing = true
   try {
     let after = Number((await getState(db)).cursor ?? 0)
@@ -202,6 +224,7 @@ export function winsapWebhookRoutes(parent: FastifyInstance, db: Db) {
       let ev: { id?: string; event?: string; data?: WinsapMessage }
       try { ev = JSON.parse(raw) } catch { return reply.code(400).send({ error: 'Cuerpo inválido' }) }
       const m = ev.data
+      if (!(await viaWinsap(db))) return { ok: true } // se usa el QR propio: lo de la otra línea no entra
       await setState(db, { lastEventAt: new Date().toISOString() })
       if (!ev.id || !m?.id || !m.direction || (m.channel && m.channel !== 'whatsapp')) return { ok: true } // aviso de prueba u otro canal
       // Marca y mensaje van juntos: si algo falla no queda marcado y el reintento de Winsap lo procesa.
@@ -216,6 +239,32 @@ export function winsapWebhookRoutes(parent: FastifyInstance, db: Db) {
 }
 
 // ---------------------------------------------------------------- Conexión
+export function startWhatsapp(db: Db, log: (e: unknown) => void) {
+  startLink(db, {
+    log,
+    wanted: async () => !(await viaWinsap(db)),
+    onMessage: async (m) => {
+      await setState(db, { lastEventAt: new Date().toISOString() })
+      const got = await withTx(db, (tx) => storeMessage(tx, m))
+      if (got) void onIncoming(db, m, got).catch(log)
+    },
+    onStatus: async (id, status, error) => {
+      const { rows } = await db.query('SELECT id FROM outbox WHERE provider_id = $1', [id])
+      await updateStatus(db, { id, status, error, reference: rows[0] ? REF + rows[0].id : null } as WinsapMessage)
+    },
+    onLinked: async (number) => {
+      if ((await getState(db)).linked !== number) await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES (NULL,'whatsapp.link','settings',$1)`, [JSON.stringify({ number })])
+      await setState(db, { linked: number, lastError: null })
+      await flushWhatsapp(db)
+    },
+    onUnlinked: async (reason) => {
+      await setState(db, { linked: null, lastError: reason, lastErrorAt: new Date().toISOString() })
+      await notify(db, { type: 'chat_inquiry', title: 'WhatsApp se desconectó', body: reason, link: '/whatsapp?ver=conexion', dedupeKey: `wa-off:${Math.floor(Date.now() / 3600_000)}` })
+    },
+    bodyOf: async (id) => (await db.query('SELECT body FROM outbox WHERE provider_id = $1 UNION ALL SELECT body FROM wa_messages WHERE provider_id = $1 LIMIT 1', [id])).rows[0]?.body ?? null,
+  })
+}
+
 async function setup(db: Db, key: string, publicUrl: string) {
   const hookUrl = publicUrl + '/api/webhooks/winsap', old = (await getState(db)).webhookId
   await winsap(key, 'PUT', '/whatsapp/settings', { receive: true })
@@ -254,10 +303,32 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
 
   app.get('/whatsapp/status', async (req) => {
     use(req)
-    const key = await getSecret(db, KEY)
-    const [{ cfg, owner, store }, st, live] = [await storePhones(db), await getState(db), key ? await liveStatus(key) : null]
-    return { hasKey: !!key, last4: key ? key.slice(-4) : null, ...(live ?? { reachable: null, connected: false, number: null, via: null, receiving: false, error: null }), webhook: !!(await getSecret(db, HOOK)), setupError: st.setupError ?? null,
+    const key = await getSecret(db, KEY), winsapOn = await viaWinsap(db), number = winsapOn ? null : await linkedNumber(db)
+    const [{ cfg, owner, store }, st, live] = [await storePhones(db), await getState(db), winsapOn ? (key ? await liveStatus(key) : null) : { reachable: true, connected: !!number && linkOpen(), number, via: 'qr', receiving: !!number && linkOpen(), error: number && !linkOpen() ? linkError() ?? 'Reconectando con WhatsApp…' : null }]
+    return { provider: winsapOn ? 'winsap' : 'qr', configured: winsapOn ? !!key : !!number, hasKey: !!key, last4: key ? key.slice(-4) : null, ...(live ?? { reachable: null, connected: false, number: null, via: null, receiving: false, error: null }), webhook: !!(await getSecret(db, HOOK)), setupError: st.setupError ?? null,
       ownerPhone: owner, storePhone: store, ownerIsLine: !!owner && normPhone(live?.number) === owner, lastEventAt: st.lastEventAt ?? null, lastSyncAt: st.lastSyncAt ?? null, lastError: st.lastError ?? null, config: cfg }
+  })
+  // El QR da acceso al WhatsApp de quien lo escanee: solo para administradores y sin guardarse en ningún lado.
+  app.post('/whatsapp/qr', async (req, reply) => {
+    admin(req)
+    reply.header('Cache-Control', 'no-store')
+    await setState(db, { publicUrl: publicBase(req) })
+    return linkQr()
+  })
+  app.put('/whatsapp/provider', async (req) => {
+    admin(req)
+    const { provider } = z.object({ provider: z.enum(['qr', 'winsap']) }).parse(req.body)
+    if (provider === 'winsap' && !(await getSecret(db, KEY))) throw new HttpError(409, 'Primero cargá la clave de Winsap')
+    await setState(db, { provider, lastError: null })
+    await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.provider','settings',$2)`, [req.user!.id, JSON.stringify({ provider })])
+    return { ok: true }
+  })
+  app.delete('/whatsapp/link', async (req) => {
+    admin(req)
+    await unlink()
+    await setState(db, { linked: null, lastError: null })
+    await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.unlink','settings','{}')`, [req.user!.id])
+    return { ok: true }
   })
   app.put('/whatsapp/key', async (req) => {
     admin(req)
@@ -265,7 +336,7 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
     await winsap(apiKey, 'GET', '/status').catch(asHttp) // una clave mala no reemplaza a la que ya anda
     const prev = await getSecret(db, KEY)
     await setSecret(db, KEY, apiKey)
-    if (prev !== apiKey) await setState(db, { cursor: 0, lastError: null })
+    await setState(db, { provider: 'winsap', lastError: null, ...(prev !== apiKey ? { cursor: 0 } : {}) })
     cached = null
     try { await setup(db, apiKey, publicBase(req)) } catch (e: any) { if (!(e instanceof WinsapError)) throw e; await setState(db, { setupError: e.message }) }
     await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.key','settings',$2)`, [req.user!.id, JSON.stringify({ last4: apiKey.slice(-4) })])
@@ -278,7 +349,7 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
     const id = (await getState(db)).webhookId
     if (key && id) await winsap(key, 'DELETE', '/messages/webhooks/' + id).catch(() => {}) // si Winsap no responde se desconecta igual
     await deleteSecret(db, KEY); await deleteSecret(db, HOOK)
-    await setState(db, { webhookId: null, lastError: null, setupError: null })
+    await setState(db, { provider: 'qr', webhookId: null, lastError: null, setupError: null })
     cached = null
     await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.disconnect','settings','{}')`, [req.user!.id])
     return { ok: true }
@@ -303,7 +374,7 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
     admin(req)
     const { owner } = await storePhones(db)
     if (!owner) throw new HttpError(409, 'Falta el teléfono que recibe los avisos')
-    if (!(await getSecret(db, KEY))) throw new HttpError(409, 'Primero cargá la clave de Winsap')
+    if (!(await configured(db))) throw new HttpError(409, 'Primero conectá un WhatsApp')
     const dedupeKey = `wa-test:${Date.now()}`
     await enqueue(db, { phone: owner, audience: 'owner', kind: 'test', dedupeKey, body: '✅ Prueba de Librería Samantha: los avisos de pedidos llegan a este WhatsApp.' })
     await flushWhatsapp(db)
@@ -376,7 +447,7 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
     use(req)
     const c = await conv(idOf(req))
     const b = z.object({ text: z.string().trim().min(1).max(4000), key: z.string().max(60).optional() }).parse(req.body)
-    if (!(await getSecret(db, KEY))) throw new HttpError(409, 'WhatsApp no está conectado: cargá la clave en la pestaña Conexión')
+    if (!(await configured(db))) throw new HttpError(409, 'WhatsApp no está conectado: escaneá el QR en la pestaña Conexión')
     // Doble clic o reintento con la misma clave: no se manda dos veces.
     const outboxId = await withTx(db, async (tx) => {
       const ob = await tx.query(`INSERT INTO outbox (to_phone, audience, body, kind, dedupe_key) VALUES ($1,'customer',$2,'chat',$3) ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`, [c.phone ?? c.chat_id, b.text, b.key ? `chat:${c.id}:${b.key}` : null])
@@ -404,11 +475,11 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
   })
   app.get('/whatsapp/messages/:id/media', async (req, reply) => {
     use(req)
-    const { rows } = await db.query('SELECT provider_id, media FROM wa_messages WHERE id = $1', [idOf(req)])
+    const { rows } = await db.query('SELECT provider_id, media, raw FROM wa_messages WHERE id = $1', [idOf(req)])
     const key = await getSecret(db, KEY)
     if (!rows[0]?.provider_id || !rows[0].media.length) throw new HttpError(404, 'Este mensaje no tiene archivo')
-    if (!key) throw new HttpError(409, 'WhatsApp no está conectado')
-    const f = await winsapMedia(key, rows[0].provider_id).catch(asHttp)
+    if (!key && !rows[0].raw) throw new HttpError(409, 'WhatsApp no está conectado')
+    const f = await (rows[0].raw ? linkMedia(rows[0].raw) : winsapMedia(key!, rows[0].provider_id)).catch(asHttp)
     // El archivo viene de un desconocido: solo se muestran los tipos que el navegador no ejecuta; el resto se descarga.
     const safe = /^(image\/(jpeg|png|webp|gif)|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)$/.test(f!.mime)
     reply.header('Cache-Control', 'private, max-age=86400')

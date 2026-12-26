@@ -213,14 +213,14 @@ export async function cancelAtProvider(db: Db, invoiceId: number, reason: string
   return r
 }
 
-// ---------------------------------------------------------------- Mensajería (Winsap)
+// ---------------------------------------------------------------- Mensajería
 export async function enqueue(q: Q, m: { phone?: string | null; audience?: 'customer' | 'supplier' | 'manager' | 'owner'; body: string; dedupeKey?: string; kind?: 'auto' | 'bot' | 'test' }) {
   await q.query(
     `INSERT INTO outbox (to_phone, audience, body, dedupe_key, kind) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (dedupe_key) DO NOTHING`,
     [m.phone ?? null, m.audience ?? 'customer', m.body, m.dedupeKey ?? null, m.kind ?? 'auto'])
 }
 
-// Vacía la cola: los WhatsApp salen por Winsap (whatsapp.ts); el correo sigue simulado hasta configurar un proveedor SMTP.
+// Vacía la cola: los WhatsApp salen por la conexión elegida (whatsapp.ts); el correo sigue simulado hasta configurar un proveedor SMTP.
 export async function flushOutbox(db: Db) {
   const wa = await flushWhatsapp(db)
   const { rows } = await db.query(`SELECT * FROM outbox WHERE status = 'queued' AND channel = 'email' AND attempts < 5 ORDER BY id LIMIT 50`)

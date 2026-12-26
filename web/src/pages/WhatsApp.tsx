@@ -296,47 +296,72 @@ const TOGGLES: [string, string, string][] = [
   ['notifySuppliers', 'Mandar las órdenes de compra a proveedores', 'Al aprobar una reposición en Automatización.'],
   ['botReply', 'Responder solo con el asistente', 'Contesta automáticamente a todos los que escriban, también a tus contactos personales.'],
 ]
-// Pantalla del panel de Winsap donde se muestra el QR.
-const WINSAP_QR = 'https://winsap.com.py/dashboard/settings?tab=whatsapp'
+// QR propio: se pide mientras esta pantalla está a la vista; al escanearlo, el estado cambia solo.
+function QrBox({ onOpen }: { onOpen: () => void }) {
+  const [d, setD] = useState<{ state: string; qr: string | null; error: string | null } | null>(null)
+  const load = async () => { try { const r = await api('/whatsapp/qr', { method: 'POST' }); setD(r); if (r.state === 'open') onOpen() } catch (e: any) { setD({ state: 'off', qr: null, error: e.message }) } }
+  useEffect(() => { load() }, [])
+  usePoll(load, 2500)
+  return (
+    <div className="wa-qr">
+      <div className="wa-qr-img" aria-live="polite">{d?.qr ? <img src={d.qr} alt="Código QR para conectar WhatsApp" /> : <span className="muted">{d?.error ?? 'Preparando el QR…'}</span>}</div>
+      <ol>
+        <li>Abrí <b>WhatsApp</b> en el teléfono que querés conectar.</li>
+        <li>Tocá <b>Menú ⋮</b> (Android) o <b>Configuración</b> (iPhone) y entrá a <b>Dispositivos vinculados</b>.</li>
+        <li>Tocá <b>Vincular un dispositivo</b> y apuntá la cámara a este QR.</li>
+      </ol>
+      <p className="muted">El QR se renueva solo. Escanealo únicamente con el teléfono del negocio y no lo compartas.</p>
+    </div>
+  )
+}
+function WinsapBox({ st, busy, act }: { st: any; busy: string; act: (name: string, fn: () => Promise<any>, ok: string) => Promise<boolean> }) {
+  const [key, setKey] = useState('')
+  const on = st.provider === 'winsap'
+  const saveKey = async () => { if (await act('key', () => api('/whatsapp/key', { method: 'PUT', body: { apiKey: key.trim() } }), 'Clave guardada (cifrada en el servidor)')) setKey('') }
+  return (
+    <div className="stack">
+      {on && <p>{st.connected ? <>Conectado por Winsap: <b>{showPhone(st.number)}</b>.</> : <span className="err">{st.error ?? 'Winsap no tiene ningún WhatsApp conectado.'}</span>}</p>}
+      {on && st.connected && !(st.receiving && st.webhook) && <>{st.setupError && <p className="err">{st.setupError}</p>}<button disabled={!!busy} onClick={() => act('setup', () => api('/whatsapp/setup', { method: 'POST' }), 'Recepción activada')}>{busy === 'setup' ? 'Activando…' : 'Activar recepción'}</button></>}
+      {st.hasKey && <p className="muted">Clave cargada, termina en <b>{st.last4}</b>.{!on && ' No se está usando.'}</p>}
+      <label>{st.hasKey ? 'Reemplazar la clave' : 'Clave de Winsap'}<input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} /></label>
+      <div className="row"><button disabled={key.trim().length < 8 || !!busy} onClick={saveKey}>{busy === 'key' ? 'Conectando…' : 'Guardar y usar Winsap'}</button>
+        {st.hasKey && !on && <button disabled={!!busy} onClick={() => act('prov', () => api('/whatsapp/provider', { method: 'PUT', body: { provider: 'winsap' } }), 'Ahora se usa Winsap')}>Usar Winsap</button>}
+        {st.hasKey && <button className="danger" disabled={!!busy} onClick={() => act('del', () => api('/whatsapp/key', { method: 'DELETE' }), 'Clave borrada')}>Borrar la clave</button>}</div>
+    </div>
+  )
+}
+
 function Connection({ st, reload }: { st: any; reload: () => void }) {
   const { toast } = useApp()
   const ask = useAsk()
-  const [key, setKey] = useState('')
   const [busy, setBusy] = useState('')
   const [phone, setPhone] = useState<string | null>(null)
   const act = async (name: string, fn: () => Promise<any>, ok: string) => { setBusy(name); try { await fn(); toast(ok); return true } catch (e: any) { toast(e.message, true); return false } finally { setBusy(''); reload() } }
   if (!st) return <p className="muted">Cargando…</p>
   const config = (b: any) => act('config', () => api('/whatsapp/config', { method: 'PUT', body: b }), 'Guardado')
-  const saveKey = async () => { if (await act('key', () => api('/whatsapp/key', { method: 'PUT', body: { apiKey: key.trim() } }), 'Clave guardada (cifrada en el servidor)')) setKey('') }
-  const ready = st.connected && st.receiving && st.webhook
+  const qr = st.provider === 'qr'
   const line = String(st.number ?? '').replace(/\D/g, '')
   const otherLine = st.connected && !!line && !!st.storePhone && line !== st.storePhone
+  const unlink = async () => { if (await ask({ title: 'Desconectar WhatsApp', message: 'Dejan de salir los avisos y de llegar los mensajes hasta que escanees el QR de nuevo, con este número o con otro. Los chats guardados se conservan.', confirm: 'Desconectar', danger: true })) act('unlink', () => api('/whatsapp/link', { method: 'DELETE' }), 'WhatsApp desconectado') }
   return (
     <div className="grid cols-2 wa-conn">
       <div className="card stack">
-        <h2>Conexión con Winsap</h2>
-        <ol className="wa-steps">
-          <li className={st.hasKey && st.reachable ? 'ok' : 'now'}><b>Clave de la API</b>
-            {st.hasKey ? <p>Cargada, termina en <b>{st.last4}</b>. {st.error && <span className="err">{st.error}</span>}</p> : <p className="muted">Creala en el panel de Winsap y pegala acá. Queda cifrada en el servidor y no se vuelve a mostrar.</p>}
-            <label>{st.hasKey ? 'Reemplazar la clave' : 'Clave de Winsap'}<input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} /></label>
-            <div className="row"><button className="primary" disabled={key.trim().length < 8 || !!busy} onClick={saveKey}>{busy === 'key' ? 'Conectando…' : 'Guardar y conectar'}</button>
-              {st.hasKey && <button className="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: 'Desconectar WhatsApp', message: 'Dejan de salir los avisos y de llegar los mensajes. Los chats guardados se conservan.', confirm: 'Desconectar', danger: true })) act('del', () => api('/whatsapp/key', { method: 'DELETE' }), 'WhatsApp desconectado') }}>Desconectar</button>}</div></li>
-          <li className={st.connected ? 'ok' : st.hasKey ? 'now' : ''}><b>Escanear el QR con el teléfono</b>
-            {st.connected ? <><p>Conectado: <b>{showPhone(st.number)}</b>{st.via === 'extension' ? ' por la extensión del navegador (la computadora tiene que quedar prendida)' : ''}. Desde este número salen los avisos, y sus chats son los que se ven acá.</p>
-                {otherLine && <div className="warnbox">La tienda manda a los clientes al <b>{showPhone(st.storePhone)}</b>, pero está conectado el <b>{showPhone(st.number)}</b>: lo que escriban a la tienda no aparece en este tablero. Para verlo, conectá el {showPhone(st.storePhone)} en Winsap.</div>}
-                <a className="btn" href={WINSAP_QR} target="_blank" rel="noreferrer">Conectar otro número en Winsap</a></>
-              : <><p className="muted">El QR lo genera Winsap en su panel. Está en Configuración → WhatsApp. Abrilo y, en el teléfono, entrá a WhatsApp → Dispositivos vinculados → Vincular dispositivo. Esta pantalla se actualiza sola.</p>
-                <a className="btn" href={WINSAP_QR} target="_blank" rel="noreferrer">Abrir Winsap y escanear el QR</a></>}</li>
-          <li className={ready ? 'ok' : st.connected ? 'now' : ''}><b>Recibir los mensajes acá</b>
-            <p className={ready ? '' : 'muted'}>{st.receiving && st.webhook ? `Activado${st.lastEventAt ? ` · última novedad: ${fmtDateTime(st.lastEventAt)}` : ''}` : 'Se activa solo al guardar la clave.'}</p>
-            {st.hasKey && !(st.receiving && st.webhook) && <>{st.setupError && <p className="err">{st.setupError}</p>}<button disabled={!!busy} onClick={() => act('setup', () => api('/whatsapp/setup', { method: 'POST' }), 'Recepción activada')}>{busy === 'setup' ? 'Activando…' : 'Activar recepción'}</button></>}</li>
-        </ol>
-        {st.lastError && <div className="warnbox"><b>Último problema:</b> {st.lastError}</div>}
-        <p className="muted">Se ven los mensajes que llegan y los que mandás desde acá. Lo que contestes desde el teléfono, los grupos y el chat con vos mismo no los entrega Winsap.</p>
+        <h2>{qr && !st.configured ? 'Conectá tu WhatsApp' : 'Tu WhatsApp'}</h2>
+        {!qr ? <><p>Ahora se está usando la cuenta de Winsap.</p><button className="primary" disabled={!!busy} onClick={() => act('prov', () => api('/whatsapp/provider', { method: 'PUT', body: { provider: 'qr' } }), 'Listo: escaneá el QR')}>Conectar mi número con QR</button></>
+          : !st.configured ? <QrBox onOpen={reload} />
+          : <>
+            <div className="wa-line"><span className={'pill ' + (st.connected ? 'ok' : 'warn')}>{st.connected ? 'Conectado' : 'Reconectando'}</span><b>{showPhone(st.number)}</b></div>
+            {!st.connected && <p className="err">{st.error}</p>}
+            <p className="muted">Desde este número salen los avisos, y sus chats con clientes se ven acá, también lo que contestes desde el teléfono. Los grupos no se muestran.</p>
+            <div className="row"><button className="danger" disabled={!!busy} onClick={unlink}>{busy === 'unlink' ? 'Desconectando…' : 'Desconectar o cambiar de número'}</button></div>
+          </>}
+        {otherLine && <div className="warnbox">La tienda manda a los clientes al <b>{showPhone(st.storePhone)}</b>, pero está conectado el <b>{showPhone(st.number)}</b>: lo que escriban a la tienda no aparece en este tablero.</div>}
+        {st.lastError && !(qr && !st.configured) && <div className="warnbox"><b>Último problema:</b> {st.lastError}</div>}
+        <details className="wa-alt" open={!qr}><summary>Usar una cuenta de Winsap en su lugar</summary><WinsapBox st={st} busy={busy} act={act} /></details>
       </div>
       <div className="card stack">
         <h2>Avisos</h2>
-        <Field label="Teléfono que recibe los pedidos" hint={`Ahora: ${st.ownerPhone ? showPhone(st.ownerPhone) : 'ninguno'}`}><div className="row"><input inputMode="tel" style={{ flex: 1 }} value={phone ?? (st.ownerPhone ? showPhone(st.ownerPhone) : '')} onChange={(e) => setPhone(e.target.value)} /><button disabled={phone === null || !!busy} onClick={async () => { if (await config({ ownerPhone: phone })) setPhone(null) }}>Guardar</button><button disabled={!st.hasKey || !!busy} onClick={() => act('test', () => api('/whatsapp/test', { method: 'POST' }), 'Prueba enviada')}>{busy === 'test' ? 'Enviando…' : 'Enviar prueba'}</button></div></Field>
+        <Field label="Teléfono que recibe los pedidos" hint={`Ahora: ${st.ownerPhone ? showPhone(st.ownerPhone) : 'ninguno'}`}><div className="row"><input inputMode="tel" style={{ flex: 1 }} value={phone ?? (st.ownerPhone ? showPhone(st.ownerPhone) : '')} onChange={(e) => setPhone(e.target.value)} /><button disabled={phone === null || !!busy} onClick={async () => { if (await config({ ownerPhone: phone })) setPhone(null) }}>Guardar</button><button disabled={!st.configured || !!busy} onClick={() => act('test', () => api('/whatsapp/test', { method: 'POST' }), 'Prueba enviada')}>{busy === 'test' ? 'Enviando…' : 'Enviar prueba'}</button></div></Field>
         {st.ownerIsLine && <div className="warnbox">El número conectado es el mismo que recibe los avisos: WhatsApp los muestra en «Mensaje a ti mismo» y no hace sonar el teléfono. Para que suene, poné otro número acá. El mensaje que manda el cliente al confirmar sí llega como un chat normal.</div>}
         {TOGGLES.map(([k, l, h]) => <label key={k} className="wa-toggle"><input type="checkbox" checked={!!st.config[k]} disabled={!!busy} onChange={(e) => config({ [k]: e.target.checked })} /><span><b>{l}</b><small>{h}</small></span></label>)}
       </div>
@@ -365,8 +390,8 @@ export default function WhatsApp() {
   return (
     <>
       <div className="head"><div><h1>WhatsApp</h1><span className="muted">Pedidos y consultas en un solo tablero.</span></div>
-        {s && <span style={{ justifySelf: 'start' }} className={'pill ' + (s.connected ? 'ok' : s.hasKey ? 'bad' : 'warn')}>{s.connected ? `Conectado · ${showPhone(s.number)}` : s.hasKey ? 'Desconectado' : 'Sin conectar'}</span>}</div>
-      {s && !s.connected && tab !== 'conexion' && <div className="warnbox wa-off">{s.hasKey ? s.error ?? 'WhatsApp está desconectado: los mensajes no salen ni llegan.' : 'Todavía no conectaste WhatsApp. El tablero ya muestra los pedidos de la tienda; al conectarlo se suman los chats.'} {admin ? <button className="small primary" onClick={() => setSp({ ver: 'conexion' })}>Conectar</button> : 'Avisale al administrador.'}</div>}
+        {s && <span style={{ justifySelf: 'start' }} className={'pill ' + (s.connected ? 'ok' : s.configured ? 'bad' : 'warn')}>{s.connected ? `Conectado · ${showPhone(s.number)}` : s.configured ? 'Desconectado' : 'Sin conectar'}</span>}</div>
+      {s && !s.connected && tab !== 'conexion' && <div className="warnbox wa-off">{s.configured ? s.error ?? 'WhatsApp está desconectado: los mensajes no salen ni llegan.' : 'Todavía no conectaste WhatsApp. El tablero ya muestra los pedidos de la tienda; al conectarlo se suman los chats.'} {admin ? <button className="small primary" onClick={() => setSp({ ver: 'conexion' })}>Conectar</button> : 'Avisale al administrador.'}</div>}
       <Tabs<Tab> tabs={[['tablero', 'Tablero'], ['chats', 'Conversaciones', board.data?.kpis.unread || undefined], ...(admin ? [['conexion', 'Conexión']] as [Tab, string][] : [])]} value={tab} onChange={(t) => setSp(t === 'tablero' ? {} : { ver: t })} />
       {tab === 'tablero' && <Board board={board.data} moves={moves} onOpen={setTarget} reload={reload} />}
       {tab === 'chats' && <Conversations selected={sel} onSelect={setSel} chat={(id) => <Chat key={id} id={id} {...shared} />} />}

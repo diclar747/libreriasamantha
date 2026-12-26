@@ -12,13 +12,13 @@ function masterKey(): Buffer {
   return createHash('sha256').update(readFileSync(file, 'utf8').trim()).digest()
 }
 
-function encrypt(plain: string) {
+export function encrypt(plain: string) {
   const iv = randomBytes(12)
   const c = createCipheriv('aes-256-gcm', masterKey(), iv)
   const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()])
   return [iv, c.getAuthTag(), enc].map((b) => b.toString('base64')).join('.')
 }
-function decrypt(blob: string) {
+export function decrypt(blob: string) {
   const [iv, tag, enc] = blob.split('.').map((p) => Buffer.from(p, 'base64'))
   const d = createDecipheriv('aes-256-gcm', masterKey(), iv)
   d.setAuthTag(tag)

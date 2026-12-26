@@ -25,7 +25,7 @@ Stack: Node + TypeScript, Fastify, PostgreSQL (`pg`), React + Vite.
 | Facturación y notas de crédito con numeración, estados y reintentos | Listo en **modo simulado**; SIFEN real requiere timbrado, certificado y habilitación DNIT |
 | Tienda en línea, carrito, delivery/retiro, reservas con vencimiento, seguimiento, SEO básico (sitemap, robots, títulos) | Listo |
 | Pagos en línea (Bancard vPOS): firma de confirmación, idempotencia, pago tardío, reembolso | Listo en **modo simulado**; falta conectar credenciales y verificar contra la documentación de Bancard |
-| WhatsApp (Winsap): tablero de pedidos y chats, aviso al dueño y al cliente, envío del pedido desde la tienda | Listo; la clave se carga en **WhatsApp → Conexión** y el QR se escanea en el panel de Winsap (su API no lo entrega). Sin clave, los avisos quedan como «no enviado» |
+| WhatsApp: tablero de pedidos y chats, aviso al dueño y al cliente, envío del pedido desde la tienda | Listo; se conecta escaneando el QR de **WhatsApp → Conexión** (`walink.ts`, Baileys: el sistema queda como dispositivo vinculado; la sesión va cifrada en `wa_auth` con `APP_SECRET`). Alternativa opcional: una cuenta de Winsap con su clave |
 | Chatbot (web y WhatsApp): buscar, carrito, listas escolares, pedido + enlace de pago, estado, presupuesto de impresión | Listo con reglas; el punto de enchufe `chatReply` permite usar un modelo de IA |
 | Reposición con aprobación, sin avisos repetidos | Listo |
 | Órdenes de trabajo de impresión con anticipo | Listo |

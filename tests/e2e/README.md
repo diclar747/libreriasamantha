@@ -28,3 +28,5 @@ node whatsapp-e2e.mjs              # conexión, avisos, mensajes firmados, estad
 node whatsapp-ui-e2e.mjs [pc|movil|tienda]  # tablero, chat, conexión y confirmación de compra que abre WhatsApp
 psql ... -f audit.sql              # auditoría solo lectura: stock = movimientos, ventas = cobros, facturas, contabilidad (0 filas = OK)
 ```
+
+**WhatsApp con QR propio** (`walink-e2e.mjs`): `WA_FAKE=/e2e/fake-wa.mjs bash testenv.sh` y después `node walink-e2e.mjs`. La conexión es simulada; la copia nunca usa la sesión real. `whatsapp-ui-e2e.mjs pc` también la necesita.

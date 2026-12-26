@@ -25,7 +25,7 @@ export default function Automation() {
 
   return (
     <>
-      <div className="head"><div><h1>Automatización</h1><span className="muted">Reposición con aprobación y mensajes por WhatsApp (Winsap). Las facturas electrónicas están en <Link to="/facturacion">Facturación electrónica</Link>.</span></div></div>
+      <div className="head"><div><h1>Automatización</h1><span className="muted">Reposición con aprobación y mensajes por WhatsApp. Las facturas electrónicas están en <Link to="/facturacion">Facturación electrónica</Link>.</span></div></div>
       <div className="row" style={{ marginBottom: 14 }}>
         {([['repl', 'Reposición'], ['outbox', 'Mensajes']] as [Tab, string][]).map(([k, l]) => <button key={k} className={tab === k ? 'primary' : ''} onClick={() => setTab(k)}>{l}</button>)}
       </div>

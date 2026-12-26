@@ -91,10 +91,16 @@ if (MODE === 'pc' || MODE === 'todo') {
   await p.goto(WEB + '/whatsapp?ver=chats'); await p.locator('.wa-item', { hasText: curioso }).first().click(); await p.locator('.wa-inbox .wa-bubble').first().waitFor()
   ok('bandeja de conversaciones', await wide(p)); await p.waitForTimeout(400); await shot(p, 'bandeja')
   await p.goto(`${WEB}/whatsapp?pedido=${n1.id}`); await panel.locator('.wa-order', { hasText: n1.number }).waitFor(); ok('el enlace del aviso abre el pedido', true)
-  await p.goto(WEB + '/whatsapp?ver=conexion'); await p.getByText('Conectado:').waitFor(); ok('avisa si el número conectado no es el de la tienda', await p.getByText(/no aparece en este tablero/).isVisible()); ok('la clave nunca se muestra', !(await p.content()).includes('clave-de-prueba')); await shot(p, 'conexion')
+  await p.goto(WEB + '/whatsapp?ver=conexion'); await p.getByText('Conectado por Winsap:').waitFor(); ok('avisa si el número conectado no es el de la tienda', await p.getByText(/no aparece en este tablero/).isVisible()); ok('la clave nunca se muestra', !(await p.content()).includes('clave-de-prueba')); await shot(p, 'conexion')
   await p.getByRole('button', { name: 'Enviar prueba' }).click(); await p.getByText('Prueba enviada').waitFor(); ok('mensaje de prueba', true)
-  await ctl('state', { connected: false }); await p.getByRole('link', { name: /Abrir Winsap/ }).waitFor({ timeout: 12000 }); ok('sin línea muestra los pasos del QR', true); await shot(p, 'conexion-qr')
-  await ctl('state', { connected: true }); await p.getByText('Conectado:').waitFor({ timeout: 12000 }); ok('se entera solo cuando se escanea', true)
+  await ctl('state', { connected: false }); await p.getByText('WhatsApp está desconectado').or(p.getByText(/Winsap no tiene ningún/)).first().waitFor({ timeout: 12000 }); ok('Winsap sin línea: lo dice', true); await ctl('state', { connected: true })
+  // QR propio, con la conexión simulada (fake-wa.mjs)
+  const wa = (a, b = {}) => fetch('http://127.0.0.1:3097/' + a, { method: 'POST', body: JSON.stringify(b) })
+  await p.getByRole('button', { name: 'Conectar mi número con QR' }).click(); const img = p.getByAltText('Código QR para conectar WhatsApp'); await img.waitFor({ timeout: 15000 })
+  ok('el QR se ve en la pantalla', (await img.boundingBox()).width > 200 && await wide(p)); await shot(p, 'conexion-qr')
+  await wa('scan', { number: '595991222333' }); await p.locator('.wa-line', { hasText: '0991 222 333' }).locator('.pill.ok').waitFor({ timeout: 15000 }); ok('al escanear cambia solo a conectado', !(await img.isVisible())); await shot(p, 'conexion-lista')
+  await p.getByRole('button', { name: /cambiar de número/ }).click(); await p.getByRole('dialog').getByRole('button', { name: 'Desconectar', exact: true }).click(); await img.waitFor({ timeout: 20000 }); ok('al desconectar vuelve a mostrar un QR para otro número', true)
+  await A('PUT', '/whatsapp/provider', { provider: 'winsap' })
 }
 if (MODE === 'movil' || MODE === 'todo') {
   console.log('\nTeléfono')
@@ -107,7 +113,7 @@ if (MODE === 'movil' || MODE === 'todo') {
   await m.locator('.wa-card', { hasText: n2.number }).locator('.wa-card-open').tap(); await m.locator('.wa-panel .wa-bubble').first().waitFor(); await m.waitForTimeout(500)
   ok('el chat ocupa la pantalla y se puede escribir', await m.getByLabel('Escribir mensaje').evaluate((e) => { const r = e.getBoundingClientRect(); return r.bottom <= innerHeight && r.right <= innerWidth })); await shot(m, 'm-chat')
   await m.goto(WEB + '/whatsapp?ver=chats'); await m.locator('.wa-item', { hasText: 'Mario' }).first().tap(); await m.locator('.wa-inbox .wa-bubble').first().waitFor(); ok('bandeja en el teléfono', await wide(m)); await shot(m, 'm-bandeja')
-  await m.goto(WEB + '/whatsapp?ver=conexion'); await m.getByText('Conectado:').waitFor(); ok('conexión en el teléfono', await wide(m)); await shot(m, 'm-conexion')
+  await m.goto(WEB + '/whatsapp?ver=conexion'); await m.getByText('Conectado por Winsap:').waitFor(); ok('conexión en el teléfono', await wide(m)); await shot(m, 'm-conexion')
 }
 if (MODE === 'tienda' || MODE === 'todo') {
   console.log('\nTienda')
