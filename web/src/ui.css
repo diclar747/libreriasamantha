@@ -83,6 +83,7 @@ button.link { background: none; border: 0; color: var(--brand-text); padding: 0;
 .cart-drawer-wrap.open .cart-backdrop { opacity: 1; }
 .cart-drawer { position: absolute; right: 0; top: 0; bottom: 0; width: min(440px, 100%); background: var(--surface); box-shadow: -24px 0 60px rgb(0 0 0 / 22%); display: flex; flex-direction: column; transform: translateX(105%); transition: transform .3s cubic-bezier(.2, .8, .2, 1); border-radius: 22px 0 0 22px; }
 .cart-drawer-wrap.open .cart-drawer { transform: none; }
+.cart-drawer-wrap:not(.open) .cart-drawer { box-shadow: none; } /* cerrado, la sombra asomaba por el borde de la pantalla */
 .cart-drawer header { display: flex; justify-content: space-between; align-items: flex-start; padding: 22px 24px 14px; border-bottom: 1px solid var(--border); }
 .cart-drawer h2 { margin: 2px 0 0; font-size: 24px; display: flex; align-items: center; gap: 10px; }
 .cart-kicker { font-size: 11px; letter-spacing: .12em; font-weight: 700; color: var(--muted); }
@@ -363,8 +364,3 @@ tr.row-open > td { background: var(--brand-soft) !important; }
   .wa-cfg-row, .wa-cfg-msg { grid-template-columns: minmax(0, 1fr); } .wa-sample { position: static; }
 }
 
-/* Tienda: mandar el pedido por WhatsApp */
-.st-wa { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 14px 16px; border-radius: 14px; border: 1px solid color-mix(in srgb, #25a35a 40%, var(--border)); background: color-mix(in srgb, #25a35a 10%, var(--surface)); }
-.st-wa span { display: grid; gap: 2px; flex: 1; min-width: 200px; } .st-wa small { color: var(--muted); }
-.st-wa .st-wa-btn { background: #157a3e; border-color: #157a3e; color: #fff; text-decoration: none; font-weight: 700; }
-.st-wa .st-wa-btn:hover { background: #11662f; }

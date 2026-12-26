@@ -195,11 +195,4 @@ export function Attachments({ ownerType, ownerId, canUpload = true }: { ownerTyp
   )
 }
 
-// ---------------------------------------------------------------- Tienda: mandar el pedido por WhatsApp
-// Por si WhatsApp no se abrió solo, o el cliente volvió sin mandar el mensaje.
-export function SendByWhatsapp({ url }: { url?: string | null }) {
-  if (!url) return null
-  return <div className="st-wa"><span><b>¿Ya nos mandaste el pedido por WhatsApp?</b><small>Se abre con el pedido escrito: solo tenés que tocar Enviar.</small></span><a className="btn st-wa-btn" href={url} target="_blank" rel="noreferrer">Enviar por WhatsApp</a></div>
-}
-
 export { gs }

@@ -14,7 +14,6 @@ const TABS: Tab[] = ['tablero', 'chats', 'reporte', 'columnas', 'conexion']
 // ---------------------------------------------------------------- Conexión
 const TOGGLES: [string, string, string][] = [
   ['notifyOwner', 'Avisarme cada pedido nuevo', 'El pedido completo llega al teléfono de avisos apenas el cliente lo confirma.'],
-  ['storeRedirect', 'Abrir el WhatsApp del cliente al confirmar', 'La tienda le abre WhatsApp con el pedido escrito para que lo mande a tu número.'],
   ['notifyCustomers', 'Avisarle al cliente cómo va su pedido', 'El pedido completo al comprar y un mensaje en cada paso. Los textos se cambian en «Columnas y mensajes».'],
   ['notifyManager', 'Alertas internas', 'Stock bajo, pagos con problemas y pedidos de impresión.'],
   ['notifySuppliers', 'Mandar las órdenes de compra a proveedores', 'Al aprobar una reposición en Automatización.'],

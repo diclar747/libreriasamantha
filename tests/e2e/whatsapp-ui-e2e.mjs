@@ -1,4 +1,4 @@
-// Pantalla de WhatsApp y confirmación en la tienda, en navegador. Usa la copia y el Winsap simulado; wa.me está interceptado.
+// Pantalla de WhatsApp y compra en la tienda, en navegador. Usa la copia y el Winsap simulado; wa.me está interceptado.
 import { chromium } from './pw/node_modules/playwright/index.mjs'
 import { call, login, ok, summary } from './t-lib.mjs'
 const WEB = 'http://127.0.0.1:5199', SHOTS = process.env.SHOTS, MODE = process.argv[2] ?? 'todo'
@@ -24,28 +24,51 @@ const order = async (phone, name) => (await call('POST', '/shop/orders', { body:
 
 const wide = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)
 async function checkout(p, touch) {
-  await p.addInitScript((c) => { if (!sessionStorage.getItem('x')) { localStorage.setItem('samantha.cart', c); sessionStorage.setItem('x', '1') } }, JSON.stringify([{ id: prod.id, name: prod.name, price: prod.price, qty: 1, max: 9 }]))
-  await p.goto(WEB + '/tienda/checkout'); await p.getByRole('heading', { name: 'Finalizar compra' }).waitFor({ timeout: 15000 }).catch(async (e) => { console.log('pantalla:', p.url(), (await p.locator('body').innerText()).slice(0, 400)); throw e })
-  await p.getByLabel('Nombre y apellido').fill('Cliente Web'); await p.getByLabel('Teléfono / WhatsApp').fill('0972' + tag); await p.getByLabel(/Correo electrónico/).fill('prueba@example.com')
-  await p.locator('label', { hasText: /^Entrega/ }).locator('select').selectOption('pickup')
-  await p.getByLabel(/Transferencia bancaria/).check()
-  ok('avisa antes que se va a abrir WhatsApp', await p.getByText('Al confirmar se abre tu WhatsApp').isVisible())
-  await shot(p, touch ? 'm-checkout' : 'checkout')
+  const L = touch ? 'teléfono' : 'computadora', opened = []
+  p.context().on('request', (r) => { if (/wa\.me|whatsapp\.com/.test(r.url())) opened.push(r.url()) }); p.context().on('page', (x) => opened.push('pestaña ' + x.url()))
+  await p.addInitScript((c) => { if (!sessionStorage.getItem('x')) { localStorage.setItem('samantha.cart', c); sessionStorage.setItem('x', '1') } }, JSON.stringify([{ id: prod.id, name: prod.name, price: prod.price, qty: 2, max: 9 }]))
+  await p.goto(WEB + '/tienda/checkout'); await p.getByRole('heading', { name: 'Finalizar compra' }).waitFor({ timeout: 15000 })
+  const phone = '0972' + tag.slice(0, 5) + (touch ? 1 : 2)
+  await p.getByLabel('Nombre y apellido').fill('Clara Web Ñandú'); await p.getByLabel('Teléfono / WhatsApp').fill(phone); await p.getByLabel(/Correo electrónico/).fill(`clara${tag}${touch ? 'm' : 'p'}@example.com`)
+  if (touch) { // teléfono: delivery contra entrega; computadora: retiro por transferencia
+    await p.locator('select').filter({ hasText: 'Itapúa' }).first().selectOption({ label: 'Itapúa' }); await p.locator('select').filter({ hasText: 'Elegir ciudad' }).first().selectOption({ index: 1 })
+    await p.getByLabel(/^Barrio$/).fill('San Roque'); await p.getByLabel(/Calle y número/).fill('Mcal. López 1234'); await p.getByText(/Pago contra entrega/).click()
+  } else { await p.locator('label', { hasText: /^Entrega/ }).locator('select').selectOption('pickup'); await p.getByLabel(/Transferencia bancaria/).check() }
+  ok(L + ': ya no anuncia que se abre WhatsApp', !(await p.getByText(/se abre tu WhatsApp/).count()))
+  await p.getByRole('button', { name: 'Confirmar pedido' }).click()
+  await p.waitForURL(/\/tienda\/gracias\/P-/, { timeout: 15000 }); await p.getByRole('heading', { name: '¡Gracias por tu pedido, Clara!' }).waitFor()
+  const url = new URL(p.url()), num = url.pathname.split('/').pop(), code = url.searchParams.get('token')
+  await p.getByText(`Te mandamos el detalle por WhatsApp al ${phone}`).waitFor({ timeout: 30000 }).then(() => ok(L + ': dice que el detalle salió, cuando salió', true), () => ok(L + ': dice que el detalle salió, cuando salió', false))
+  const text = await p.locator('.op').innerText(), o = (await A('GET', '/orders?q=' + num)).json[0]
+  ok(L + ': resumen con producto, cantidad y total', text.includes(prod.name) && /2 × Gs\./.test(text) && text.includes('Gs. ' + Number(o.total).toLocaleString('es-PY')), text)
+  ok(L + ': muestra el estado y los pasos', /Pendiente/.test(text) && await p.locator('.acc-progress li').count() === (touch ? 6 : 5) && await p.locator('.acc-progress li.current').count() === 1)
+  ok(L + ': no abrió WhatsApp ni otra pestaña', !opened.length, opened.join())
+  ok(L + ': arriba de todo y sin desborde', await wide(p) && await p.evaluate(() => scrollY) === 0); await shot(p, touch ? 'm-gracias' : 'gracias'); if (SHOTS) await p.screenshot({ path: `${SHOTS}/wa-${touch ? 'm-' : ''}gracias-full.png`, fullPage: true })
   if (touch) {
-    await p.getByRole('button', { name: 'Confirmar pedido' }).click()
-    await p.waitForURL(/wa\.me/, { timeout: 15000 })
-    ok('en el teléfono pasa directo a WhatsApp con el pedido', /595984462962\?text=/.test(p.url()) && decodeURIComponent(p.url()).includes('Pedido P-'))
-    await p.goBack(); await p.waitForURL(/\/tienda\/pedido\//)
-  } else {
-    const [pop] = await Promise.all([p.context().waitForEvent('page'), p.getByRole('button', { name: 'Confirmar pedido' }).click()])
-    await pop.waitForURL(/wa\.me/, { timeout: 15000 })
-    ok('en la computadora abre WhatsApp en otra pestaña con el pedido', /595984462962\?text=/.test(pop.url()) && decodeURIComponent(pop.url()).includes('Pedido P-'))
-    await p.waitForURL(/\/tienda\/pedido\//); await p.bringToFront()
+    await A('POST', `/orders/${o.id}/confirm`, {}); await A('POST', `/orders/${o.id}/delivery`, { status: 'preparing' })
+    await p.locator('.acc-progress li.current', { hasText: 'En preparación' }).waitFor({ timeout: 12000 }).then(() => ok('el estado cambia solo cuando lo mueve el negocio', true), () => ok('el estado cambia solo cuando lo mueve el negocio', false))
+    await A('POST', `/orders/${o.id}/delivery`, { status: 'ready' }); await A('POST', `/orders/${o.id}/delivery`, { status: 'dispatched' })
+    await p.goto(WEB + '/tienda/pedido'); const row = p.locator('.op-row', { hasText: num }); await row.getByText('Enviado / En camino').waitFor()
+    ok('sin cuenta, «Mis pedidos» lo recuerda y dice que va en camino', true); ok('la lista entra en la pantalla', await wide(p)); await shot(p, 'm-mis-pedidos')
+    await row.click(); await p.getByRole('heading', { name: 'Pedido ' + num }).waitFor(); await p.locator('.acc-progress li.current', { hasText: 'Enviado' }).waitFor(); ok('se abre el seguimiento', await wide(p)); await shot(p, 'm-seguimiento')
+    await p.goto(WEB + `/tienda/pedido/${num}?token=otro`); await p.getByText('No encontramos ese pedido').waitFor(); ok('con un código equivocado no muestra nada', !(await p.getByText('Clara').count()))
+    return
   }
-  const btn = p.getByRole('link', { name: 'Enviar por WhatsApp' }); await btn.waitFor()
-  ok('en la página del pedido queda el botón de respaldo', /wa\.me\/595984462962\?text=/.test(await btn.getAttribute('href')))
-  ok('y se ven las cuentas para transferir', await p.getByText('Pagá por transferencia').isVisible())
-  ok('sin desborde horizontal', await wide(p)); await shot(p, touch ? 'm-pedido' : 'pedido')
+  ok('se ven las cuentas y el importe para transferir', await p.getByText('Falta un paso').isVisible() && await p.locator('.acc-bank').count() > 0)
+  await p.locator('.op-pay input[type=file]').setInputFiles('avatar.jpg'); await p.getByRole('button', { name: 'Enviar comprobante' }).click(); await p.getByRole('heading', { name: 'Recibimos tu comprobante' }).waitFor({ timeout: 12000 }); ok('sube el comprobante desde la misma página', true)
+  await p.getByRole('button', { name: 'Crear mi cuenta' }).click(); await p.getByRole('heading', { name: 'Crear tu cuenta' }).waitFor()
+  ok('la cuenta viene con los datos del pedido', await p.getByLabel('Nombre', { exact: true }).inputValue() === 'Clara' && await p.getByLabel('Apellido').inputValue() === 'Web Ñandú' && await p.getByLabel('Correo electrónico').inputValue() === `clara${tag}p@example.com` && await p.getByLabel(/Teléfono/).inputValue() === phone); await shot(p, 'crear-cuenta')
+  await p.getByLabel('Contraseña', { exact: true }).fill('prueba1234'); await p.getByLabel('Repetir contraseña').fill('prueba1234'); await p.getByRole('button', { name: 'Crear cuenta' }).click()
+  await p.waitForURL(new RegExp('/tienda/cuenta/pedidos/' + num), { timeout: 15000 }); await p.getByRole('heading', { name: 'Pedido ' + num }).waitFor(); ok('el pedido queda guardado en la cuenta nueva', true)
+  await p.waitForTimeout(600); ok('la cuenta ya no pide mandarlo por WhatsApp', !(await p.getByText('Enviar por WhatsApp').count())); await shot(p, 'cuenta-pedido')
+  await p.goto(WEB + '/tienda/cuenta/pedidos'); await p.locator('.acc-order', { hasText: num }).waitFor(); ok('y aparece en «Mis pedidos»', true)
+  // otra persona con su cuenta no puede quedarse con el pedido, ni con el código
+  const other = (await call('POST', '/shop/account/register', { body: { firstName: 'Otro', lastName: 'Cliente', email: `otro${tag}@example.com`, password: 'prueba1234', confirm: 'prueba1234' } })).json.token, claim = (n, t) => call('POST', `/shop/account/orders/${n}/claim`, { token: other, body: { token: t } })
+  ok('otra cuenta no puede tomarlo', (await claim(num, code)).status === 409 && (await claim(num, 'inventado')).status === 404 && (await call('POST', `/shop/account/orders/${num}/claim`, { body: { token: code } })).status === 401)
+  // ya con cuenta, una compra nueva también termina en «gracias» y de ahí va al pedido de la cuenta
+  await p.evaluate((c) => localStorage.setItem('samantha.cart', c), JSON.stringify([{ id: prod.id, name: prod.name, price: prod.price, qty: 1, max: 9 }])); await p.goto(WEB + '/tienda/checkout')
+  await p.getByText('Comprás como').waitFor(); await p.locator('label', { hasText: /^Entrega/ }).locator('select').selectOption('pickup'); await p.getByLabel(/Transferencia bancaria/).check(); await p.getByRole('button', { name: 'Confirmar pedido' }).click()
+  await p.getByRole('heading', { name: '¡Gracias por tu pedido, Clara!' }).waitFor({ timeout: 15000 }); await p.getByRole('button', { name: 'Ver en mi cuenta' }).click(); await p.waitForURL(/\/tienda\/cuenta\/pedidos\/P-/); ok('con cuenta: gracias y «Ver en mi cuenta»', !opened.length, opened.join())
 }
 
 const wa = (a, b = {}) => fetch('http://127.0.0.1:3097/' + a, { method: 'POST', body: JSON.stringify(b) }).then((r) => r.json())
@@ -62,7 +85,7 @@ async function drag(p, from, t, to, over) {
 const connect = async () => { if ((await A('GET', '/whatsapp/status')).json.provider !== 'qr') await A('PUT', '/whatsapp/provider', { provider: 'qr' }); for (let i = 0; i < 20 && !(await A('GET', '/whatsapp/status')).json.connected; i++) { if ((await A('POST', '/whatsapp/qr')).json.qr) await wa('scan', { number: '595984462962' }); await new Promise((r) => setTimeout(r, 700)) } }
 
 // Uso: node whatsapp-ui-e2e.mjs [pc|chat|movil|conexion|tienda]. «conexion» cambia de número: va sola, las otras pueden ir a la vez.
-if (['pc', 'chat', 'movil', 'todo'].includes(MODE)) await connect()
+if (['pc', 'chat', 'movil', 'tienda', 'todo'].includes(MODE)) await connect()
 if (MODE === 'pc' || MODE === 'todo') {
   console.log('\nTablero')
   const n1 = await order('0973' + tag, 'Rosa Benítez'), n3 = await order('0976' + tag, 'Omar Acosta')

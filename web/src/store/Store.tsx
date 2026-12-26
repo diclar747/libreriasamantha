@@ -4,11 +4,11 @@ import type React from 'react'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { gs, useApp } from '../api'
-import { fileToBase64, NumInput, SendByWhatsapp } from '../ui'
+import { fileToBase64, NumInput } from '../ui'
 import { Icon } from '../components/Icons'
 import ThemePicker from '../components/ThemePicker'
 import './store.css'
-import { AccountArea, CustomerProvider, ForgotPage, LoginPage, RegisterPage, ResetPage, VerifyPage, cust, uid, useCustomer } from './Account'
+import { AccountArea, CustomerProvider, ForgotPage, LoginPage, RegisterPage, ResetPage, VerifyPage, cust, fmtDT, uid, useCustomer } from './Account'
 import { pushSupported, subscribeOffers } from '../push'
 
 async function shop<T = any>(path: string, body?: unknown): Promise<T> {
@@ -159,6 +159,7 @@ function Layout({ children }: { children: ReactNode }) {
   const { profile } = useCustomer()
   const nav = useNavigate()
   const loc = useLocation()
+  const buying = /^\/tienda\/(checkout|gracias|pedido)\b/.test(loc.pathname) // mientras compra o mira su pedido, sin carteles encima
   const [sp] = useSearchParams()
   const [info, setInfo] = useState<any>(null)
   const [cats, setCats] = useState<any[]>([])
@@ -231,10 +232,9 @@ function Layout({ children }: { children: ReactNode }) {
         <div><b>Tu compra</b><Link to="/tienda">Explorar productos</Link><Link to="/tienda/pedido">Seguir mi pedido</Link><Link to="/tienda/listas">Listas escolares</Link>{profile ? <Link to="/tienda/cuenta">Mi cuenta</Link> : <Link to="/tienda/registro">Crear mi cuenta</Link>}<Link to="/admin">Acceso del personal</Link></div>
         <div><b>Contacto</b>{info?.address && <span>{info.address}</span>}{info?.hours && <span>{info.hours}</span>}{wa && <a href={`https://wa.me/${wa}?text=${encodeURIComponent('Hola, quiero consultar por un producto')}`} target="_blank" rel="noreferrer">Escribinos por WhatsApp</a>}<a href={INSTAGRAM} target="_blank" rel="noreferrer">Seguinos en Instagram</a></div>
       </footer>
-      <PushOptIn />
-      <OfferPopup />
+      {!buying && <><PushOptIn /><OfferPopup /></>}
       <ChatWidget />
-      <InstallBanner />
+      {!buying && <InstallBanner />}
     </div>
   )
 }
@@ -630,9 +630,6 @@ function Checkout() {
   }
   async function submit() {
     setBusy(true); setErr('')
-    // WhatsApp se abre al confirmar. En la computadora va en otra pestaña, que hay que abrir ya, con el clic, porque después de
-    // esperar al servidor el navegador la bloquea. En el teléfono se pasa directo a la aplicación.
-    const tab = f.pay !== 'bancard' && opts?.whatsapp && !matchMedia('(pointer: coarse)').matches ? window.open('', '_blank') : null
     const body = {
       customer: { name: f.name, phone: f.phone, email: f.email.trim(), ruc: f.ruc || null },
       items: items.map((i) => ({ productId: i.id, qty: i.qty })),
@@ -642,15 +639,12 @@ function Checkout() {
     }
     try {
       const r = profile ? await cust('/orders', { body }) : await shop('/orders', body)
-      localStorage.setItem('samantha.last-order', JSON.stringify({ number: r.order.number, token: r.order.lookup_token }))
+      rememberOrder(r.order.number, r.order.lookup_token)
+      if (!profile) try { sessionStorage.setItem('samantha.buyer', JSON.stringify({ name: f.name.trim(), email: f.email.trim(), phone: f.phone.trim() })) } catch { /* sin almacenamiento */ }
       clear()
-      const to = profile ? `/tienda/cuenta/pedidos/${r.order.number}` : `/tienda/pedido/${r.order.number}?token=${r.order.lookup_token}`
       if (f.pay === 'bancard' && r.payment) { window.location.href = r.payment.url; return }
-      nav(to)
-      const wa = r.whatsappUrl as string | null
-      if (wa && tab && !tab.closed) { tab.opener = null; tab.location.replace(wa) }
-      else { tab?.close(); if (wa) setTimeout(() => { window.location.href = wa }, 500) } // primero queda cargada la página del pedido: es la que se ve al volver
-    } catch (e: any) { tab?.close(); setErr(e.message); setBusy(false) }
+      nav(orderPath(r.order.number, r.order.lookup_token, true), { replace: true }) // «atrás» no vuelve a un formulario ya enviado
+    } catch (e: any) { setErr(e.message); setBusy(false) }
   }
   if (!items.length) return <p className="muted">Tu carrito está vacío. <Link to="/tienda">Ver productos</Link></p>
   return (
@@ -701,13 +695,26 @@ function Checkout() {
         <div className="st-line"><span>Envío</span><b>{f.method === 'delivery' && !quote ? 'Elegí tu ciudad' : quote?.free && f.method === 'delivery' ? 'Gratis' : gs(fee)}</b></div>
         <div className="st-line"><b>Total</b><b className="st-price">{gs(total - discount + fee)}</b></div>
         <p className="muted">{f.pay === 'transfer' ? 'Reservamos tu pedido por un tiempo para que hagas la transferencia y subas el comprobante.' : f.pay === 'cod' ? 'Pagás en efectivo cuando recibís tu pedido. Lo confirmamos antes de enviarlo.' : 'Reservamos tu stock mientras pagás. Al confirmarse el pago te avisamos por WhatsApp.'}</p>
-        {f.pay !== 'bancard' && opts?.whatsapp && <p className="muted">Al confirmar se abre tu WhatsApp con el pedido ya escrito: tocá <b>Enviar</b> y nos llega al instante.</p>}
         {!emailOk && <p className="st-warn">{f.email.trim() ? 'Revisá el correo: no parece válido.' : 'Falta tu correo electrónico: ahí te enviamos la factura.'}</p>}
         <button className="primary" disabled={busy || f.name.length < 2 || f.phone.length < 6 || !deliveryOk || !emailOk} onClick={submit}>{busy ? 'Procesando…' : f.pay === 'bancard' ? 'Pagar ahora' : 'Confirmar pedido'}</button>
       </div>
     </div>
   )
 }
+
+// Los pedidos hechos desde este equipo: así quien compró sin cuenta los vuelve a encontrar sin anotar ningún código.
+interface MyOrder { number: string; token: string; at: number }
+function myOrders(): MyOrder[] {
+  try {
+    const list: MyOrder[] = JSON.parse(localStorage.getItem('samantha.orders') ?? '[]')
+    const old = JSON.parse(localStorage.getItem('samantha.last-order') ?? 'null') // compras de antes de tener la lista
+    return old?.number && !list.some((o) => o.number === old.number) ? [...list, { ...old, at: 0 }] : list
+  } catch { return [] }
+}
+function rememberOrder(number: string, token: string) {
+  try { localStorage.setItem('samantha.orders', JSON.stringify([{ number, token, at: Date.now() }, ...myOrders().filter((o) => o.number !== number)].slice(0, 10))); localStorage.removeItem('samantha.last-order') } catch { /* sin almacenamiento */ }
+}
+const orderPath = (number: string, token: string, thanks = false) => `/tienda/${thanks ? 'gracias' : 'pedido'}/${number}?token=${encodeURIComponent(token)}`
 
 // Pantalla de pago simulada: en producción se reemplaza por el checkout de Bancard (vPOS).
 export function PayPage() {
@@ -720,15 +727,15 @@ export function PayPage() {
     const r = await shop(`/pay/${ref}/simulate`, { approved }).catch((e) => ({ error: e.message }))
     setDone((r as any).error ?? (approved ? 'ok' : 'rejected'))
   }
-  const last = (() => { try { return JSON.parse(localStorage.getItem('samantha.last-order') ?? 'null') } catch { return null } })()
+  const last = p && myOrders().find((o) => o.number === p.number)
   if (p === false) return <div className="st-pay card">Pago no encontrado.</div>
   if (!p) return <div className="st-pay card">Cargando…</div>
   return (
     <div className="st-pay card">
       <h1>Pago del pedido {p.number}</h1>
       <div className="st-price big">{gs(p.amount)}</div>
-      {done === 'ok' && <><p className="pill ok" style={{ padding: 10 }}>¡Pago aprobado!</p>{last && <Link to={`/tienda/pedido/${last.number}?token=${last.token}`}>Ver mi pedido</Link>}</>}
-      {done === 'rejected' && <><p className="pill bad" style={{ padding: 10 }}>Pago rechazado. Podés intentar de nuevo.</p>{last && <Link to={`/tienda/pedido/${last.number}?token=${last.token}`}>Ver mi pedido</Link>}</>}
+      {done === 'ok' && <><p className="pill ok" style={{ padding: 10 }}>¡Pago aprobado!</p>{last && <Link to={orderPath(last.number, last.token, true)}>Ver mi pedido</Link>}</>}
+      {done === 'rejected' && <><p className="pill bad" style={{ padding: 10 }}>Pago rechazado. Podés intentar de nuevo.</p>{last && <Link to={orderPath(last.number, last.token)}>Ver mi pedido</Link>}</>}
       {!done && (p.status !== 'pending' ? <p>Este pago ya fue procesado.</p> : p.mock ? (
         <><p className="muted">Entorno de pruebas: simulá la respuesta de la pasarela de pagos.</p>
           <div className="row"><button className="primary" onClick={() => simulate(true)}>Simular pago aprobado</button><button className="danger" onClick={() => simulate(false)}>Simular rechazo</button></div></>
@@ -737,63 +744,139 @@ export function PayPage() {
   )
 }
 
-function OrderStatus() {
-  const { number } = useParams()
-  const [sp] = useState(() => new URLSearchParams(location.search))
+const PAY_NAME: Record<string, string> = { transfer: 'Transferencia bancaria', cod: 'Efectivo al recibir', bancard: 'Tarjeta en línea' }
+const payState = (o: any) => o.payment_status === 'pending' && o.payment_method === 'cod' ? 'Pagás al recibir'
+  : ({ pending: 'Pendiente de pago', in_review: 'Comprobante en revisión', approved: 'Pago confirmado', rejected: 'Pago rechazado', refunded: 'Reembolsado' } as Record<string, string>)[o.payment_status]
+const stageKind = (o: any) => o.stage === 'cancelled' ? 'bad' : ['delivered', 'picked_up'].includes(o.stage) ? 'ok' : 'warn'
+
+// La página de un pedido, con su código en el enlace. Con «thanks» es la que aparece apenas se confirma la compra.
+function OrderPage({ thanks }: { thanks?: boolean }) {
+  const { number = '' } = useParams()
+  const [sp] = useSearchParams()
+  const nav = useNavigate()
+  const { toast } = useApp()
+  const { profile, ready } = useCustomer()
+  const token = sp.get('token') ?? ''
   const [o, setO] = useState<any>(null)
-  const [num, setNum] = useState(number ?? '')
-  const [tok, setTok] = useState(sp.get('token') ?? '')
   const [err, setErr] = useState('')
   const [proof, setProof] = useState<{ file: File | null; amount: string; ref: string; accountId: string }>({ file: null, amount: '', ref: '', accountId: '' })
   const [sending, setSending] = useState(false)
   const [sent, setSent] = useState('')
-  const lookup = (n = num, t = tok) => shop(`/orders/${n}?token=${t}`).then((r) => { setO(r); setErr(''); setProof((p) => (p.accountId || !r.transfer_accounts?.length ? p : { ...p, accountId: String(r.transfer_accounts[0].id), amount: String(r.total) })) }).catch(() => { setO(null); setErr('No encontramos el pedido. Revisá el número y el código.') })
-  useEffect(() => { if (number && tok) { lookup(number, tok); const t = setInterval(() => lookup(number, tok), 8000); return () => clearInterval(t) } }, [number])
-  useSeo('Seguimiento de pedido — Librería Samantha', 'Consultá el estado de tu pedido')
-  const PAY: any = { pending: 'Pendiente de pago', in_review: 'Comprobante en revisión', approved: 'Pago confirmado', rejected: 'Pago rechazado', refunded: 'Reembolsado' }
-  const DEL: any = { pending: 'Todavía sin preparar', preparing: 'En preparación', ready: 'Listo para retirar', dispatched: 'En camino', delivered: 'Entregado', incident: 'Tuvimos un inconveniente: te contactamos' }
+  const [proofErr, setProofErr] = useState('')
+  useSeo(thanks ? '¡Gracias por tu pedido! — Librería Samantha' : 'Seguimiento de pedido — Librería Samantha', 'Consultá el estado de tu pedido')
+  const load = () => shop(`/orders/${number}?token=${encodeURIComponent(token)}`)
+    .then((r) => { setO(r); setErr(''); setProof((p) => (p.accountId || !r.transfer_accounts?.length ? p : { ...p, accountId: String(r.transfer_accounts[0].id), amount: String(r.total) })) })
+    // un corte de internet no borra lo que ya se está viendo
+    .catch((e) => setErr(/no encontrado/i.test(e.message) ? 'missing' : 'offline'))
+  useEffect(() => { window.scrollTo(0, 0); load(); const t = setInterval(load, 8000); return () => clearInterval(t) }, [number, token])
+
+  // Guarda el pedido en la cuenta con la que se entró (si ya es de esa cuenta, solo lo abre).
+  async function toAccount() {
+    try { sessionStorage.removeItem('samantha.claim') } catch { /* sin almacenamiento */ }
+    try { await cust(`/orders/${number}/claim`, { body: { token } }); nav(`/tienda/cuenta/pedidos/${number}`) } catch (e: any) { toast(e.message, true) }
+  }
+  // Volvió de crear la cuenta o de ingresar desde esta misma página: el pedido se guarda solo.
+  useEffect(() => { if (profile && sessionStorage.getItem('samantha.claim') === number) toAccount() }, [profile?.id])
+  const goAuth = (to: string) => { try { sessionStorage.setItem('samantha.claim', number) } catch { /* sin almacenamiento */ } nav(`/tienda/${to}?next=${encodeURIComponent(orderPath(number, token))}`) }
+
   async function sendProof() {
     if (!proof.file) return
-    setSending(true); setSent(''); setErr('')
+    setSending(true); setSent(''); setProofErr('')
     try {
-      const dataBase64: string = await fileToBase64(proof.file!)
-      const r = await shop(`/orders/${o.number}/proof`, { token: tok, accountId: proof.accountId ? Number(proof.accountId) : null, amount: proof.amount ? Number(proof.amount.replace(/\D/g, '')) : null, reference: proof.ref || null, filename: proof.file.name, mime: proof.file.type, dataBase64 })
-      setSent(r.message); setProof({ ...proof, file: null }); lookup()
-    } catch (e: any) { setErr(e.message) } finally { setSending(false) }
+      const r = await shop(`/orders/${number}/proof`, { token, accountId: proof.accountId ? Number(proof.accountId) : null, amount: proof.amount ? Number(proof.amount.replace(/\D/g, '')) : null, reference: proof.ref || null, filename: proof.file.name, mime: proof.file.type, dataBase64: await fileToBase64(proof.file) })
+      setSent(r.message); setProof({ ...proof, file: null }); load()
+    } catch (e: any) { setProofErr(e.message) } finally { setSending(false) }
   }
-  const canUpload = o && o.payment_method === 'transfer' && ['pending', 'rejected'].includes(o.payment_status) && o.status !== 'cancelled'
+
+  if (!o) return err === 'missing' ? <FindOrder start={number} missing /> : <p className="muted">{err ? 'No pudimos cargar tu pedido. Revisá tu conexión: volvemos a probar solos.' : 'Cargando tu pedido…'}</p>
+  const cancelled = o.status === 'cancelled'
+  const canUpload = o.payment_method === 'transfer' && ['pending', 'rejected'].includes(o.payment_status) && !cancelled
+  const subtotal = o.items.reduce((s: number, i: any) => s + i.unit_price * i.qty, 0)
+  const first = String(o.customer_name ?? '').trim().split(/\s+/)[0]
   return (
-    <div className="card" style={{ maxWidth: 620, margin: '0 auto', display: 'grid', gap: 10 }}>
-      <h1>Seguimiento de pedido</h1>
-      <div className="row"><input placeholder="N° de pedido (P-000123)" value={num} onChange={(e) => setNum(e.target.value)} /><input placeholder="Código" value={tok} onChange={(e) => setTok(e.target.value)} /><button className="primary" onClick={() => lookup()}>Buscar</button></div>
-      {err && <p className="muted">{err}</p>}
-      {o && <>
-        <h2>{o.number} — {gs(o.total)}</h2>
-        <p><span className={'pill ' + (o.payment_status === 'approved' ? 'ok' : o.payment_status === 'rejected' ? 'bad' : 'warn')}>{PAY[o.payment_status]}</span> {o.status === 'cancelled' ? <span className="pill bad">Cancelado</span> : <span className="pill">{DEL[o.delivery_status]}</span>}</p>
-        {o.delivery_method === 'delivery' && <p className="muted">Delivery a {o.city ?? ''}{o.address ? ' · ' + o.address : ''}</p>}
-        {o.exception && <p className="muted">{o.exception}</p>}
-        <SendByWhatsapp url={o.whatsapp_url} />
-        {o.items.map((i: any, n: number) => <div key={n} className="st-line"><span>{i.qty} x {i.name}</span><b>{gs(i.unit_price * i.qty)}</b></div>)}
-        {o.pending_payment_ref && o.payment_status !== 'approved' && o.status !== 'cancelled' && o.payment_method !== 'transfer' && <Link to={`/pay/${o.pending_payment_ref}`}><button className="primary">Ir a pagar</button></Link>}
-        {o.payment_method === 'transfer' && o.payment_status === 'in_review' && <div className="card" style={{ background: 'var(--surface-2)' }}><b>Recibimos tu comprobante.</b> Lo estamos revisando; te avisamos por WhatsApp apenas confirmemos la transferencia. Mientras tanto, tu pedido queda reservado.</div>}
-        {o.proof_rejected_reason && <p className="pill bad" style={{ padding: 10 }}>No pudimos validar tu comprobante: {o.proof_rejected_reason}. Subí uno nuevo.</p>}
-        {canUpload && <div style={{ display: 'grid', gap: 12 }}>
-          <h3>Pagá por transferencia a una de estas cuentas</h3>
-          {o.transfer_accounts.map((a: any) => <div key={a.id} className="card" style={{ background: 'var(--surface-2)' }}>
-            <b>{a.bank_name ?? a.name}</b>{a.is_demo && <span className="pill warn" style={{ marginLeft: 8 }}>Cuenta de demostración</span>}
-            <div>N.º de cuenta: <b>{a.account_number}</b>{a.account_type ? ' · ' + a.account_type : ''}</div><div>Titular: <b>{a.holder}</b>{a.holder_document ? ' · ' + a.holder_document : ''}</div>{a.alias && <div>Alias: <b>{a.alias}</b></div>}
-            {a.instructions && <div className="muted">{a.instructions}</div>}</div>)}
-          <div className="pill ok" style={{ padding: 10 }}>Importe a transferir: <b>{gs(o.total)}</b>. Indicá el número de pedido <b>{o.number}</b> en el concepto.</div>
-          <h3>Subí el comprobante</h3>
-          <div className="form">
-            {o.transfer_accounts.length > 1 && <label>Cuenta a la que transferiste<select value={proof.accountId} onChange={(e) => setProof({ ...proof, accountId: e.target.value })}>{o.transfer_accounts.map((a: any) => <option key={a.id} value={a.id}>{a.bank_name ?? a.name}</option>)}</select></label>}
-            <label>Importe transferido<input inputMode="numeric" value={proof.amount} onChange={(e) => setProof({ ...proof, amount: e.target.value })} /></label>
-            <label>N.º de operación (opcional)<input value={proof.ref} onChange={(e) => setProof({ ...proof, ref: e.target.value })} /></label>
-            <label>Comprobante (foto o PDF)<input type="file" accept="image/*,application/pdf" onChange={(e) => setProof({ ...proof, file: e.target.files?.[0] ?? null })} /></label>
-          </div>
-          <button className="primary" disabled={!proof.file || sending} onClick={sendProof}>{sending ? 'Enviando…' : 'Enviar comprobante'}</button>
-          {sent && <p className="pill ok" style={{ padding: 10 }}>{sent}</p>}</div>}
-      </>}
+    <div className="op">
+      {thanks && !cancelled
+        ? <header className="card op-hero">
+            <span className="op-check" aria-hidden="true"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg></span>
+            <h1>¡Gracias por tu pedido{first ? `, ${first}` : ''}!</h1>
+            <p>Ya lo recibimos. Tu número de pedido es <b style={{ whiteSpace: 'nowrap' }}>{o.number}</b>.</p>
+            <p className="muted">{o.notice === 'sent' ? <>Te mandamos el detalle por WhatsApp al <b>{o.phone}</b>.</> : o.notice === 'queued' ? <>Te estamos mandando el detalle por WhatsApp al <b>{o.phone}</b>.</> : 'En esta página ves cómo va tu pedido: se actualiza sola.'}</p>
+          </header>
+        : <header className="op-head"><div><h1>Pedido {o.number}</h1><span className="muted">Realizado el {fmtDT(o.created_at)}</span></div><span className={'pill big ' + stageKind(o)}>{o.stage_label}</span></header>}
+
+      <section className="card"><div className="op-title"><h2>Estado de tu pedido</h2>{thanks && <span className={'pill ' + stageKind(o)}>{o.stage_label}</span>}</div>
+        <p className="op-text">{o.stage_text}{cancelled && o.cancel_reason ? ` Motivo: ${o.cancel_reason}.` : ''}{o.exception && !cancelled ? ` ${o.exception}.` : ''}</p>
+        {!cancelled && <ol className="acc-progress">{o.progress.map((p: any) => <li key={p.stage} className={(p.done ? 'done ' : '') + (p.current ? 'current' : '')} aria-current={p.current ? 'step' : undefined}><i>{p.done ? '✓' : ''}</i><b>{p.label}</b><small>{p.at ? fmtDT(p.at) : ''}</small></li>)}</ol>}
+        {o.carrier && !cancelled && <p className="op-text">Transporte: <b>{o.carrier}</b>{o.tracking_number && <> · Guía {o.tracking_url ? <a href={o.tracking_url} target="_blank" rel="noreferrer">{o.tracking_number}</a> : o.tracking_number}</>}</p>}
+      </section>
+
+      {o.pending_payment_ref && o.payment_status !== 'approved' && !cancelled && o.payment_method === 'bancard' && <section className="card op-pay"><h2>Falta el pago</h2><p className="op-text">Tu pedido se confirma cuando se aprueba el pago con tarjeta.</p><Link to={`/pay/${o.pending_payment_ref}`} className="btn primary">Ir a pagar</Link></section>}
+      {o.payment_method === 'transfer' && o.payment_status === 'in_review' && !cancelled && <section className="card op-pay"><h2>Recibimos tu comprobante</h2><p className="op-text">Lo estamos revisando. Mientras tanto, tu pedido queda reservado.</p></section>}
+      {canUpload && <section className="card op-pay">
+        <h2>{o.payment_status === 'rejected' ? 'Subí un comprobante nuevo' : 'Falta un paso: transferí y subí el comprobante'}</h2>
+        {o.proof_rejected_reason && <p className="pill bad acc-msg">No pudimos validar tu comprobante: {o.proof_rejected_reason}.</p>}
+        <p className="op-text">Transferí <b>{gs(o.total)}</b> y poné <b>{o.number}</b> en el concepto.{o.reserve_expires_at && new Date(o.reserve_expires_at) > new Date() ? ` Los productos quedan reservados para vos hasta esta fecha: ${fmtDT(o.reserve_expires_at)}` : ''}</p>
+        {o.transfer_accounts.map((a: any) => <div key={a.id} className="acc-bank"><span><b>{a.bank_name ?? a.name}</b>{a.is_demo && <span className="pill warn" style={{ marginLeft: 8 }}>Cuenta de demostración</span>}</span>
+          <span>N.º de cuenta: <b>{a.account_number}</b>{a.account_type ? ' · ' + a.account_type : ''}</span><span>Titular: <b>{a.holder}</b>{a.holder_document ? ' · ' + a.holder_document : ''}</span>{a.alias && <span>Alias: <b>{a.alias}</b></span>}
+          {a.instructions && <span className="muted">{a.instructions}</span>}</div>)}
+        <div className="form">
+          {o.transfer_accounts.length > 1 && <label>Cuenta a la que transferiste<select value={proof.accountId} onChange={(e) => setProof({ ...proof, accountId: e.target.value })}>{o.transfer_accounts.map((a: any) => <option key={a.id} value={a.id}>{a.bank_name ?? a.name}</option>)}</select></label>}
+          <label>Importe transferido<input inputMode="numeric" value={proof.amount} onChange={(e) => setProof({ ...proof, amount: e.target.value })} /></label>
+          <label>N.º de operación (opcional)<input value={proof.ref} onChange={(e) => setProof({ ...proof, ref: e.target.value })} /></label>
+          <label>Comprobante (foto o PDF)<input type="file" accept="image/*,application/pdf" onChange={(e) => setProof({ ...proof, file: e.target.files?.[0] ?? null })} /></label>
+        </div>
+        {proofErr && <p className="pill bad acc-msg">{proofErr}</p>}
+        <button className="primary" disabled={!proof.file || sending} onClick={sendProof}>{sending ? 'Enviando…' : 'Enviar comprobante'}</button>
+      </section>}
+      {sent && <p className="pill ok acc-msg" role="status">{sent}</p>}
+
+      <div className="acc-two">
+        <section className="card"><h2>Resumen</h2>
+          {o.items.map((i: any, n: number) => <div key={n} className="acc-item">{i.image_url ? <img src={i.image_url.replace('s=md', 's=thumb')} alt="" /> : <span className="acc-noimg">▣</span>}<span><b>{i.name}</b><small className="muted">{i.qty} × {gs(i.unit_price)}</small></span><b>{gs(i.qty * i.unit_price)}</b></div>)}
+          <div className="acc-sum"><div><span>Productos</span><b>{gs(subtotal)}</b></div>{o.discount > 0 && <div><span>Descuento{o.coupon ? ` (${o.coupon})` : ''}</span><b>−{gs(o.discount)}</b></div>}
+            {o.delivery_method === 'delivery' && <div><span>Envío</span><b>{o.delivery_fee ? gs(o.delivery_fee) : 'Gratis'}</b></div>}<div className="t"><span>Total</span><b>{gs(o.total)}</b></div></div></section>
+        <section className="card"><h2>Entrega y pago</h2>
+          <dl className="op-data">
+            <dt>Entrega</dt><dd>{o.delivery_method === 'pickup' ? 'Retiro en el local' : <>Delivery a {[o.address, o.neighborhood, o.city].filter(Boolean).join(', ')}{o.reference && <small className="muted">{o.reference}</small>}</>}</dd>
+            <dt>Forma de pago</dt><dd>{PAY_NAME[o.payment_method] ?? o.payment_method}<span className={'pill ' + (o.payment_status === 'approved' ? 'ok' : o.payment_status === 'rejected' ? 'bad' : 'warn')}>{payState(o)}</span></dd>
+            <dt>A nombre de</dt><dd>{o.customer_name}<small className="muted">{o.phone}</small></dd>
+            {o.recipient_name && o.recipient_name !== o.customer_name && <><dt>Recibe</dt><dd>{o.recipient_name}</dd></>}
+          </dl></section>
+      </div>
+
+      {ready && (profile
+        ? <div className="op-actions"><button className="primary" onClick={toAccount}>{o.has_account ? 'Ver en mi cuenta' : 'Guardar en mi cuenta'}</button><Link className="btn" to="/tienda">Seguir comprando</Link></div>
+        : <>
+            <section className="card op-account"><div><h2>{o.has_account ? 'Este pedido está en tu cuenta' : 'Guardá este pedido en tu cuenta'}</h2><p className="op-text muted">{o.has_account ? 'Ingresá para ver todos tus pedidos, consultas y facturas.' : 'Vas a ver todos tus pedidos en un solo lugar y la próxima compra es más rápida.'}</p></div>
+              <div className="op-actions">{!o.has_account && <button className="primary" onClick={() => goAuth('registro')}>Crear mi cuenta</button>}<button className={o.has_account ? 'primary' : ''} onClick={() => goAuth('ingresar')}>{o.has_account ? 'Ingresar' : 'Ya tengo cuenta'}</button></div></section>
+            <div className="op-actions">{thanks && <Link className="btn" to={orderPath(number, token)}>Seguir mi pedido</Link>}<Link className="btn" to="/tienda">Seguir comprando</Link></div>
+          </>)}
+    </div>
+  )
+}
+
+// «Mis pedidos» sin cuenta: los hechos desde este equipo, o cualquiera con su número y código.
+function FindOrder({ start = '', missing }: { start?: string; missing?: boolean }) {
+  const nav = useNavigate()
+  const { profile } = useCustomer()
+  const [num, setNum] = useState(start)
+  const [tok, setTok] = useState('')
+  const [list, setList] = useState(myOrders)
+  const [info, setInfo] = useState<Record<string, any>>({})
+  useSeo('Mis pedidos — Librería Samantha', 'Consultá el estado de tus pedidos')
+  useEffect(() => { list.forEach((m) => shop(`/orders/${m.number}?token=${encodeURIComponent(m.token)}`).then((r) => setInfo((x) => ({ ...x, [m.number]: r }))).catch(() => {})) }, [])
+  const forget = () => { if (!confirm('¿Borrar esta lista de este equipo? Tus pedidos siguen en marcha.')) return; localStorage.removeItem('samantha.orders'); localStorage.removeItem('samantha.last-order'); setList([]) }
+  return (
+    <div className="op">
+      <h1>Mis pedidos</h1>
+      {missing && <p className="pill bad acc-msg">No encontramos ese pedido. Revisá el número y el código.</p>}
+      {list.length > 0 && <section className="op-list"><div className="op-title"><h2>Hechos desde este equipo</h2><button className="link" onClick={forget}>Borrar la lista</button></div>
+        {list.map((m) => { const r = info[m.number]; return <Link key={m.number} className="card op-row" to={orderPath(m.number, m.token)}><span><b>{m.number}</b><small className="muted">{r ? fmtDT(r.created_at) : m.at ? fmtDT(new Date(m.at).toISOString()) : ''}</small></span>{r && <span className="op-row-r"><b>{gs(r.total)}</b><span className={'pill ' + stageKind(r)}>{r.stage_label}</span></span>}</Link> })}</section>}
+      <form className="card op-find" onSubmit={(e) => { e.preventDefault(); nav(orderPath(num.trim().toUpperCase(), tok.trim())) }}>
+        <h2>Buscar un pedido</h2><p className="op-text muted">Lo más fácil es abrir el enlace que te mandamos por WhatsApp. También podés escribir el número y el código del pedido.</p>
+        <div className="form"><label>Número de pedido<input value={num} onChange={(e) => setNum(e.target.value)} placeholder="P-000123" /></label><label>Código<input value={tok} onChange={(e) => setTok(e.target.value)} /></label></div>
+        <button className="primary" disabled={!num.trim() || !tok.trim()}>Buscar</button></form>
+      <p className="muted">{profile ? <Link to="/tienda/cuenta/pedidos">Ver los pedidos de mi cuenta</Link> : <><Link to="/tienda/ingresar?next=/tienda/cuenta/pedidos">Ingresá a tu cuenta</Link> para ver todos tus pedidos.</>}</p>
     </div>
   )
 }
@@ -1069,8 +1152,9 @@ export default function Store() {
           <Route path="producto/:id" element={<ProductPage />} />
           <Route path="carrito" element={<CartPage />} />
           <Route path="checkout" element={<Checkout />} />
-          <Route path="pedido" element={<OrderStatus />} />
-          <Route path="pedido/:number" element={<OrderStatus />} />
+          <Route path="pedido" element={<FindOrder />} />
+          <Route path="pedido/:number" element={<OrderPage key="pedido" />} />
+          <Route path="gracias/:number" element={<OrderPage key="gracias" thanks />} />
           <Route path="listas" element={<SchoolLists />} />
           <Route path="impresiones" element={<PrintRequest />} />
         </Routes>

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { gs, useApp } from '../api'
-import { fileToBase64, NumInput, SendByWhatsapp } from '../ui'
+import { fileToBase64, NumInput } from '../ui'
 import './account.css'
 
 // ---------------------------------------------------------------- API del cliente (sesión propia, separada de la del personal)
@@ -21,7 +21,7 @@ export async function cust<T = any>(path: string, opts: { method?: string; body?
 }
 const fieldErrors = (e: any) => Object.fromEntries((e.issues ?? []).map((i: any) => [i.path?.[0], i.message]))
 const fmtDate = (v?: string | null) => (v ? new Date(v.length <= 10 ? v + 'T12:00:00' : v).toLocaleDateString('es-PY', { day: '2-digit', month: 'short', year: 'numeric' }) : '—')
-const fmtDT = (v?: string | null) => (v ? new Date(v).toLocaleString('es-PY', { dateStyle: 'medium', timeStyle: 'short' }) : '—')
+export const fmtDT = (v?: string | null) => (v ? new Date(v).toLocaleString('es-PY', { dateStyle: 'medium', timeStyle: 'short' }) : '—')
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now())
 
 interface CCtx { profile: any | null; ready: boolean; token: string | null; login(email: string, password: string): Promise<void>; register(b: any): Promise<any>; logout(): Promise<void>; refresh(): Promise<void>; favs: number[]; toggleFav(id: number): Promise<void> }
@@ -83,7 +83,12 @@ export function RegisterPage() {
   const { register } = useCustomer()
   const nav = useNavigate()
   const [sp] = useSearchParams()
-  const [f, setF] = useState({ firstName: '', lastName: '', email: '', password: '', confirm: '', phone: '', document: '' })
+  const [f, setF] = useState(() => {
+    // si viene de comprar sin cuenta, no vuelve a escribir lo que ya puso en el pedido
+    const b = (() => { try { return JSON.parse(sessionStorage.getItem('samantha.buyer') ?? '{}') } catch { return {} } })()
+    const [first = '', ...rest] = String(b.name ?? '').trim().split(/\s+/)
+    return { firstName: first, lastName: rest.join(' '), email: b.email ?? '', password: '', confirm: '', phone: b.phone ?? '', document: '' }
+  })
   const [errs, setErrs] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -113,7 +118,7 @@ export function RegisterPage() {
       <div className="acc-strength" aria-label="Seguridad de la contraseña"><i className={'s' + strength} /><span className="muted">{['', 'Débil', 'Regular', 'Buena', 'Muy buena'][strength]} · mínimo 8 caracteres con letras y números</span></div>
       {err && !Object.keys(errs).length && <p className="pill bad acc-msg">{err}</p>}
       <button className="primary" disabled={busy || !f.firstName || !f.lastName || !f.email || !f.password}>{busy ? 'Creando…' : 'Crear cuenta'}</button>
-      <div className="acc-links"><Link to="/tienda/ingresar">Ya tengo cuenta</Link></div>
+      <div className="acc-links"><Link to={'/tienda/ingresar' + (sp.get('next') ? '?next=' + encodeURIComponent(sp.get('next')!) : '')}>Ya tengo cuenta</Link></div>
     </form>
   )
 }
@@ -368,7 +373,6 @@ function OrderDetail() {
         {o.cancelRequested && <p className="pill warn acc-msg">Solicitaste cancelar este pedido: lo estamos revisando.</p>}
         {o.status !== 'cancelled' && <ol className="acc-progress">{o.progress.map((p: any) => <li key={p.stage} className={(p.done ? 'done ' : '') + (p.current ? 'current' : '')}><i>{p.done ? '✓' : ''}</i><b>{p.label}</b><small>{p.at ? fmtDT(p.at) : ''}</small></li>)}</ol>}</div>
 
-      <SendByWhatsapp url={o.whatsappUrl} />
       <div className="acc-actions">
         {has('pay') && <button className="primary" onClick={pay}>Completar el pago</button>}{has('proof') && <button className="primary" onClick={() => setPanel('proof')}>Subir comprobante</button>}
         {has('cancel') && <button onClick={() => setPanel('cancel')}>Solicitar cancelación</button>}{has('return') && <button onClick={() => setPanel('return')}>Solicitar devolución</button>}

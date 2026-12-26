@@ -98,13 +98,13 @@ export async function storeMessage(q: Q, m: LinkMessage): Promise<{ conversation
   return { conversation: conv, recent }
 }
 
-// El pedido que el cliente manda desde la tienda dice su número y su total. Si escribe desde otro teléfono que el que puso
-// en la compra, se une igual a ese pedido. Se piden los dos datos para que nadie se «apropie» de un pedido probando números.
+// Si alguien escribe desde otro teléfono que el de la compra y reenvía el detalle (número y total) o el enlace de su pedido, el
+// chat se une a ese pedido. El número solo no alcanza: nadie se «apropia» de un pedido probando números.
 async function linkOrder(q: Q, key: string, text: string | null) {
   const n = /\bP-\d{6,}\b/.exec(text ?? '')?.[0]
   if (!n) return
-  const { rows } = await q.query(`SELECT id, total FROM orders WHERE number = $1 AND wa_chat IS NULL AND created_at > now() - interval '3 days' AND wa_phone(phone) IS DISTINCT FROM $2`, [n, key])
-  if (rows[0] && text!.includes(`Total: Gs. ${Number(rows[0].total).toLocaleString('es-PY')}*`)) await q.query('UPDATE orders SET wa_chat = $2 WHERE id = $1', [rows[0].id, key])
+  const { rows } = await q.query(`SELECT id, total, lookup_token FROM orders WHERE number = $1 AND wa_chat IS NULL AND created_at > now() - interval '3 days' AND wa_phone(phone) IS DISTINCT FROM $2`, [n, key])
+  if (rows[0] && (text!.includes(`Total: Gs. ${Number(rows[0].total).toLocaleString('es-PY')}*`) || text!.includes(`token=${rows[0].lookup_token}`))) await q.query('UPDATE orders SET wa_chat = $2 WHERE id = $1', [rows[0].id, key])
 }
 
 async function onIncoming(db: Db, m: WinsapMessage, r: { conversation: any; recent: boolean }) {
@@ -406,7 +406,7 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
   })
   app.put('/whatsapp/config', async (req) => {
     admin(req)
-    const b = z.object({ ownerPhone: z.string().max(40), notifyOwner: z.boolean(), notifyCustomers: z.boolean(), notifyManager: z.boolean(), notifySuppliers: z.boolean(), botReply: z.boolean(), storeRedirect: z.boolean() }).partial().parse(req.body)
+    const b = z.object({ ownerPhone: z.string().max(40), notifyOwner: z.boolean(), notifyCustomers: z.boolean(), notifyManager: z.boolean(), notifySuppliers: z.boolean(), botReply: z.boolean() }).partial().parse(req.body)
     if (b.ownerPhone?.trim()) { const p = normPhone(b.ownerPhone); if (!p) throw new HttpError(400, 'Ese teléfono no es válido. Ejemplo: 0981 123 456'); b.ownerPhone = p }
     await db.query(`INSERT INTO settings (key, value) VALUES ('whatsapp', $1) ON CONFLICT (key) DO UPDATE SET value = settings.value || $1`, [JSON.stringify(b)])
     return waConfig(db)

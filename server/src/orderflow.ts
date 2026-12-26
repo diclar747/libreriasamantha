@@ -32,6 +32,13 @@ export const flowFor = (method: string): Stage[] => method === 'pickup'
   ? ['pending', 'confirmed', 'preparing', 'ready_pickup', 'picked_up']
   : ['pending', 'confirmed', 'preparing', 'ready_to_ship', 'shipped', 'delivered']
 
+// Los pasos del pedido con su fecha, para dibujar el avance (página del pedido, «Mi cuenta»).
+export function progressOf(o: any) {
+  const now = stageOf(o)
+  const at: Partial<Record<Stage, string | null>> = { pending: o.created_at, confirmed: o.confirmed_at, preparing: o.preparing_at, ready_to_ship: o.ready_at, ready_pickup: o.ready_at, shipped: o.dispatched_at, delivered: o.delivered_at, picked_up: o.delivered_at }
+  return flowFor(o.delivery_method).map((s) => ({ stage: s, label: STAGE_TEXT[s].label, text: STAGE_TEXT[s].customer, at: at[s] ?? null, done: (!!at[s] && o.status !== 'cancelled') || s === now, current: s === now }))
+}
+
 export async function logOrder(q: Q, orderId: number, h: { kind: 'order' | 'payment' | 'delivery' | 'note' | 'return' | 'shipment'; from?: string | null; to?: string | null; title: string; note?: string | null; visible?: boolean; userId?: number | null; accountId?: number | null }) {
   await q.query('INSERT INTO order_history (order_id, kind, from_state, to_state, title, note, visible, user_id, account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
     [orderId, h.kind, h.from ?? null, h.to ?? null, h.title, h.note ?? null, h.visible ?? true, h.userId ?? null, h.accountId ?? null])

@@ -34,12 +34,11 @@ ok('el pedido se crea aunque WhatsApp no esté conectado', o0.status === 201, o0
 const box = async (key) => (await A('GET', '/outbox')).json.find((m) => m.dedupe_key === key)
 const ow0 = await until(async () => { const m = await box(`owner-order:${o0.json.order.id}`); return m?.status !== 'queued' && m })
 ok('sin conexión el aviso queda «no enviado» con el motivo', ow0?.status === 'skipped' && /no está conectado/.test(ow0.last_error), JSON.stringify(ow0))
-const wa = new URL(o0.json.whatsappUrl), txt = wa.searchParams.get('text')
-ok('el enlace va al número de la tienda', wa.host === 'wa.me' && wa.pathname === '/595984462962', wa.href)
-ok('el texto lleva número, producto, total, dirección y pago', [o0.json.order.number, prod[0].name.slice(0, 60), `Total: Gs. ${Number(o0.json.order.total).toLocaleString('es-PY')}`, 'Calle #5 & Ruta 1', 'Contra entrega', 'Prueba Ñandutí & Cía'].every((x) => txt.includes(x)), txt)
-ok('el mensaje trae el enlace para volver al pedido', txt.includes(`/tienda/pedido/${o0.json.order.number}?token=${o0.json.order.lookup_token}`))
-ok('la página del pedido también trae el enlace', (await call('GET', `/shop/orders/${o0.json.order.number}?token=${o0.json.order.lookup_token}`)).json.whatsapp_url === o0.json.whatsappUrl)
-ok('la tienda sabe que se va a abrir WhatsApp', (await call('GET', '/shop/payment-options')).json.whatsapp === true)
+const track = (o) => `/shop/orders/${o.number}?token=${o.lookup_token}`
+const pg = (await call('GET', track(o0.json.order))).json
+ok('la tienda ya no recibe un enlace para abrir WhatsApp', !/wa\.me/.test(o0.text) && !/wa\.me/.test(JSON.stringify(pg)))
+ok('la página del pedido trae resumen, estado y avance', pg.items[0].qty === 1 && pg.total === Number(o0.json.order.total) && pg.stage === 'pending' && pg.stage_label === 'Pendiente' && pg.progress.map((x) => x.stage).join() === 'pending,confirmed,preparing,ready_to_ship,shipped,delivered', JSON.stringify(pg))
+ok('sin conexión no promete un mensaje que no salió', pg.notice === 'skipped', pg.notice)
 
 console.log('\nConexión')
 ok('una clave mala no se guarda', (await A('PUT', '/whatsapp/key', { apiKey: 'clave-incorrecta-99' })).status === 409 && !(await A('GET', '/whatsapp/status')).json.hasKey)
@@ -55,8 +54,6 @@ const as = (host, method, path, body, t) => new Promise((res) => { const r = htt
 await as('tienda.example.com', 'POST', '/whatsapp/setup', {}, token)
 ok('los avisos se piden al dominio con el que se entra, no a uno viejo', (await ctl('state')).hooks.map((h) => h.url).join() === 'https://tienda.example.com/api/webhooks/winsap')
 await A('POST', '/whatsapp/setup')
-const pub = await as('tienda.example.com', 'GET', `/shop/orders/${o0.json.order.number}?token=${o0.json.order.lookup_token}`)
-ok('y los enlaces del cliente también', decodeURIComponent(pub.whatsapp_url).includes('https://tienda.example.com/tienda/pedido/'))
 ok('reconectar no acumula direcciones en Winsap', (await ctl('state')).hooks.length === 1)
 ok('conectar no manda los avisos viejos', (await ctl('state')).msgs.filter((m) => m.text?.includes(o0.json.order.number)).length === 0)
 
@@ -132,11 +129,11 @@ ok('el depósito no baja archivos', (await media(ms[0], dep)).status === 403)
 
 console.log('\nPedido mandado desde otro teléfono')
 const p3 = phoneOf(3), other = intl(phoneOf(4)), o3 = await newOrder(p3)
-const t3 = new URL(o3.json.whatsappUrl).searchParams.get('text')
+const t3 = `Hola, soy del Pedido ${o3.json.order.number}: https://tienda.example.com/tienda/pedido/${o3.json.order.number}?token=${o3.json.order.lookup_token}`
 await ctl('incoming', { from: intl(phoneOf(5)), name: 'Curioso', text: `Quiero saber del Pedido ${o3.json.order.number}` })
 ok('decir solo el número no alcanza para tomar el pedido', !(await card(o3.json.order.id)).conversation?.unread)
 await ctl('incoming', { from: other, name: 'Quien paga', text: t3 })
-ok('el texto completo une el chat al pedido', (await card(o3.json.order.id)).conversation?.last_text?.includes(o3.json.order.number))
+ok('el enlace del pedido une el chat al pedido', (await card(o3.json.order.id)).conversation?.last_text?.includes(o3.json.order.number))
 sql(`update outbox set sent_at = sent_at - interval '2 minutes' where provider_id is not null`)
 
 console.log('\nEl tablero mueve pedidos de verdad')
@@ -171,12 +168,11 @@ ok('respeta el ritmo de Winsap (menos de 20 por minuto)', burst > 0 && burst < 2
 sql(`delete from outbox where body like 'ráfaga%' and status = 'queued'`)
 
 console.log('\nPreferencias')
-await A('PUT', '/whatsapp/config', { storeRedirect: false, notifyOwner: false })
+await A('PUT', '/whatsapp/config', { notifyOwner: false })
 const o4 = await newOrder(phoneOf(6))
-ok('apagado: la tienda no abre WhatsApp', o4.json.whatsappUrl === null && (await call('GET', '/shop/payment-options')).json.whatsapp === false)
 ok('apagado: no se avisa al dueño', !(await box(`owner-order:${o4.json.order.id}`)))
 ok('teléfono inválido rechazado', (await A('PUT', '/whatsapp/config', { ownerPhone: '123' })).status === 400)
-ok('un teléfono local se guarda con 595', (await A('PUT', '/whatsapp/config', { ownerPhone: '0984 462 962', storeRedirect: true, notifyOwner: true })).json.ownerPhone === '595984462962')
+ok('un teléfono local se guarda con 595', (await A('PUT', '/whatsapp/config', { ownerPhone: '0984 462 962', notifyOwner: true })).json.ownerPhone === '595984462962')
 await A('PUT', '/whatsapp/config', { botReply: true })
 sql(`update outbox set sent_at = sent_at - interval '2 minutes' where sent_at is not null`)
 const pb = intl(phoneOf(7)); await ctl('incoming', { from: pb, name: 'Bot', text: 'hola' })

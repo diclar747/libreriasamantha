@@ -1,4 +1,3 @@
-import { orderWhatsappUrl } from './ordermessage.js'
 import { createHash, randomBytes } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import PDFDocument from 'pdfkit'
@@ -6,8 +5,8 @@ import { z } from 'zod'
 import { hashPassword, requirePerm, verifyPassword } from './auth.js'
 import { HttpError, withTx, type Db, type Tx } from './db/client.js'
 import { createOrder, orderInput, shopView } from './orders.js'
-import { flowFor, logOrder, NOTIF_TYPES, notifyCustomer, stageOf, STAGE_TEXT } from './orderflow.js'
-import { PUBLIC_URL, publicBase } from './payments.js'
+import { logOrder, NOTIF_TYPES, notifyCustomer, progressOf, stageOf, STAGE_TEXT } from './orderflow.js'
+import { PUBLIC_URL } from './payments.js'
 import { getSetting } from './services.js'
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -329,20 +328,18 @@ export function portalRoutes(app: FastifyInstance, db: Db) {
       db.query('SELECT reason, at, rescheduled_for FROM delivery_attempts WHERE order_id = $1 ORDER BY id', [o.id]),
     ])
     const stage = stageOf(o)
-    const reached: Record<string, string | null> = { pending: o.created_at, confirmed: o.confirmed_at, preparing: o.preparing_at, ready_to_ship: o.ready_at, ready_pickup: o.ready_at, shipped: o.dispatched_at, delivered: o.delivered_at, picked_up: o.delivered_at }
-    const progress = flowFor(o.delivery_method).map((s) => ({ stage: s, label: STAGE_TEXT[s].label, text: STAGE_TEXT[s].customer, at: reached[s] ?? null, done: !!reached[s] && o.status !== 'cancelled' || (s === stage), current: s === stage }))
     const paid = Number(o.paid_amount), total = Number(o.total), refunded = Number(o.refunded_amount)
     const subtotal = items.rows.reduce((s, i) => s + Number(i.unit_price) * i.qty, 0)
     const { lookup_token: token } = o
     return {
       id: o.id, number: o.number, createdAt: o.created_at, token, stage, stageLabel: STAGE_TEXT[stage].label, stageText: STAGE_TEXT[stage].customer, status: o.status,
-      cancelReason: o.cancel_reason, cancelRequested: !!o.cancel_requested_at, progress, history: history.rows, messages: notes.rows,
+      cancelReason: o.cancel_reason, cancelRequested: !!o.cancel_requested_at, progress: progressOf(o), history: history.rows, messages: notes.rows,
       items: items.rows.map((i) => ({ ...i, unit_price: Number(i.unit_price), current_price: Number(i.current_price) })),
       money: { subtotal, discount: Number(o.discount), coupon: o.coupon_code, shipping: Number(o.delivery_fee), total, paid, pending: o.status === 'cancelled' ? 0 : Math.max(total - paid, 0), refunded },
       payment: { status: o.payment_status, method: o.payment_method }, delivery: {
         method: o.delivery_method, address: o.address, city: o.city_name, department: o.department, neighborhood: o.neighborhood, reference: o.address_reference, recipientName: o.recipient_name ?? o.customer_name, recipientPhone: o.recipient_phone ?? o.phone,
         carrier: o.carrier, trackingNumber: o.tracking_number, trackingUrl: o.tracking_url, eta: dstr(o.eta_date), deliveredAt: o.delivered_at, receivedBy: o.received_by, note: o.customer_note, attempts: attempts.rows },
-      billing: { name: o.billing_name ?? o.customer_name, document: o.billing_ruc ?? o.ruc }, invoices: invoices.rows, returns: returns.rows, actions: await actions(o), whatsappUrl: o.delivery_status === 'delivered' ? null : await orderWhatsappUrl(db, o, publicBase(req)),
+      billing: { name: o.billing_name ?? o.customer_name, document: o.billing_ruc ?? o.ruc }, invoices: invoices.rows, returns: returns.rows, actions: await actions(o),
     }
   })
 
@@ -350,7 +347,20 @@ export function portalRoutes(app: FastifyInstance, db: Db) {
     const a = await auth(req)
     const body = orderInput.parse(req.body)
     const r = await createOrder(db, body, 'web', { accountId: a.id })
-    return reply.code(r.duplicate ? 200 : 201).send({ ...r, whatsappUrl: await orderWhatsappUrl(db, r.order, publicBase(req)) })
+    return reply.code(r.duplicate ? 200 : 201).send(r)
+  })
+  // Un pedido hecho sin cuenta se guarda en la del cliente. El código del enlace prueba que es suyo, y nunca se le saca a otra cuenta.
+  app.post('/account/orders/:number/claim', async (req) => {
+    const a = await auth(req)
+    const { token } = z.object({ token: z.string().min(1).max(80) }).parse(req.body)
+    const { rows } = await db.query('SELECT id, number, account_id, lookup_token FROM orders WHERE number = $1', [(req.params as any).number])
+    const o = rows[0]
+    if (!o || o.lookup_token !== token) throw new HttpError(404, 'Pedido no encontrado')
+    if (o.account_id === a.id) return { number: o.number }
+    const r = await db.query('UPDATE orders SET account_id = $2, customer_id = COALESCE(customer_id, $3) WHERE id = $1 AND account_id IS NULL', [o.id, a.id, a.customer_id])
+    if (!r.rowCount) throw new HttpError(409, 'Ese pedido ya está guardado en otra cuenta')
+    await logOrder(db, o.id, { kind: 'note', title: 'El cliente guardó el pedido en su cuenta', visible: false, accountId: a.id })
+    return { number: o.number }
   })
   app.post('/account/orders/:number/cancel-request', async (req) => {
     const a = await auth(req)

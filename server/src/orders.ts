@@ -7,15 +7,15 @@ import { requirePerm } from './auth.js'
 import { quoteCity } from './delivery.js'
 import { moveStock } from './stock.js'
 import { netCost } from './pricing.js'
-import { logOrder, notifyCustomer } from './orderflow.js'
+import { logOrder, notifyCustomer, progressOf, stageOf, STAGE_TEXT } from './orderflow.js'
 import { HttpError, withTx, type Db, type Tx } from './db/client.js'
-import { buildConfirmation, cardAvailable, createPayment, isMock, publicBase, verifyConfirmation, type Confirmation } from './payments.js'
+import { buildConfirmation, cardAvailable, createPayment, isMock, verifyConfirmation, type Confirmation } from './payments.js'
 import { createWorkOrder } from './routes/workorders.js'
 import { voidSale } from './routes/sales.js'
 import { checkReplenishment, createInvoice, enqueue, getSetting, submitInvoice } from './services.js'
 import { notify } from './notifications.js'
 import { boardColumns, columnOf, columnText } from './board.js'
-import { orderWhatsappUrl, ownerOrderText, storePhones } from './ordermessage.js'
+import { ownerOrderText, storePhones } from './ordermessage.js'
 import { insertPayment } from './routes/sales.js'
 import { availability, effectivePrice } from './pricing.js'
 
@@ -313,13 +313,13 @@ export function shopRoutes(app: FastifyInstance, db: Db) {
     return { ...l[0], items: items.map((r) => ({ ...shopView(r), qty: r.qty })) }
   })
 
-  app.post('/orders', async (req, reply) => { const r = await createOrder(db, orderInput.parse(req.body)); return reply.code(201).send({ ...r, whatsappUrl: await orderWhatsappUrl(db, r.order, publicBase(req)) }) })
+  app.post('/orders', async (req, reply) => { return reply.code(201).send(await createOrder(db, orderInput.parse(req.body))) })
   app.get('/orders/:number', async (req) => {
     const { token } = req.query as { token?: string }
     const { rows } = await db.query('SELECT * FROM orders WHERE number = $1', [(req.params as any).number])
     if (!rows[0] || rows[0].lookup_token !== token) throw new HttpError(404, 'Pedido no encontrado')
-    const o = rows[0]
-    const { rows: items } = await db.query('SELECT name, qty, unit_price FROM order_items WHERE order_id = $1 ORDER BY id', [o.id])
+    const o = rows[0], stage = stageOf(o)
+    const { rows: items } = await db.query('SELECT oi.name, oi.qty, oi.unit_price, p.image_url FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1 ORDER BY oi.id', [o.id])
     const { rows: att } = await db.query(`SELECT provider_ref FROM payment_attempts WHERE order_id = $1 AND status = 'pending' ORDER BY id DESC LIMIT 1`, [o.id])
     return {
       number: o.number, status: o.status, payment_status: o.payment_status, delivery_status: o.delivery_status, delivery_method: o.delivery_method, payment_method: o.payment_method, city: o.city_name, address: o.address,
@@ -327,7 +327,12 @@ export function shopRoutes(app: FastifyInstance, db: Db) {
         ? (await db.query(`SELECT id, name, bank_name, account_number, holder, holder_document, account_type, alias, instructions, is_demo FROM money_accounts WHERE kind = 'bank' AND active AND online_enabled ORDER BY id`)).rows : [],
       proof_rejected_reason: o.payment_status === 'rejected' && o.payment_method === 'transfer' ? (await db.query(`SELECT review_reason FROM payment_proofs WHERE order_id = $1 ORDER BY id DESC LIMIT 1`, [o.id])).rows[0]?.review_reason ?? null : null,
       total: Number(o.total), delivery_fee: Number(o.delivery_fee), reserve_expires_at: o.reserve_expires_at, exception: o.exception ? 'En revisión por el local' : null,
-      items, pending_payment_ref: att[0]?.provider_ref ?? null, whatsapp_url: o.delivery_status === 'delivered' ? null : await orderWhatsappUrl(db, o, publicBase(req)),
+      items, pending_payment_ref: att[0]?.provider_ref ?? null,
+      created_at: o.created_at, customer_name: o.customer_name, phone: o.phone, neighborhood: o.neighborhood, reference: o.address_reference, recipient_name: o.recipient_name, discount: Number(o.discount), coupon: o.coupon_code, cancel_reason: o.cancel_reason,
+      carrier: o.carrier, tracking_number: o.tracking_number, tracking_url: o.tracking_url, has_account: o.account_id !== null,
+      stage, stage_label: STAGE_TEXT[stage].label, stage_text: STAGE_TEXT[stage].customer, progress: progressOf(o),
+      // La página solo dice «te lo mandamos por WhatsApp» si de verdad salió.
+      notice: (await db.query(`SELECT status FROM outbox WHERE dedupe_key = $1`, [`wa:recv:${o.id}`])).rows[0]?.status ?? null,
     }
   })
   app.post('/orders/:number/retry-payment', async (req) => {

@@ -7,7 +7,6 @@ import { notify } from './notifications.js'
 import { logOrder, notifyCustomer } from './orderflow.js'
 import { fulfillOrder } from './orders.js'
 import { cardAvailable, isMock } from './payments.js'
-import { storePhones } from './ordermessage.js'
 import { createInvoice, getSetting, submitInvoice } from './services.js'
 
 const publicAccount = 'id, name, bank_name, account_number, holder, holder_document, account_type, alias, instructions, is_demo'
@@ -42,8 +41,7 @@ export function onlineShopRoutes(app: FastifyInstance, db: Db) {
   app.get('/payment-options', async () => {
     const { rows } = await db.query(`SELECT ${publicAccount} FROM money_accounts WHERE kind = 'bank' AND active AND online_enabled ORDER BY id`)
     const shop = await getSetting(db, 'shop')
-    const { cfg, store } = await storePhones(db)
-    return { card: { enabled: cardAvailable(), demo: isMock() }, cod: { enabled: !!shop.codEnabled }, transfer: { enabled: rows.length > 0, accounts: rows, reserveHours: Number(shop.transferReserveHours ?? 24) }, whatsapp: cfg.storeRedirect && !!store }
+    return { card: { enabled: cardAvailable(), demo: isMock() }, cod: { enabled: !!shop.codEnabled }, transfer: { enabled: rows.length > 0, accounts: rows, reserveHours: Number(shop.transferReserveHours ?? 24) } }
   })
 
   // El cliente sube el comprobante de su transferencia; el pedido queda "en revisión" con el stock reservado.
