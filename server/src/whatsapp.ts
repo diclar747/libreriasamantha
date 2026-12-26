@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { requirePerm } from './auth.js'
+import { BASES, VARS, DEFAULT_COLUMNS, baseOf, boardColumns, chatColumn, chatText, columnOf, columnSchema, type BoardColumn } from './board.js'
 import { chatReply } from './chatbot.js'
 import { HttpError, withTx, type Db, type Tx } from './db/client.js'
 import { notify } from './notifications.js'
@@ -10,7 +11,8 @@ import { storePhones, waConfig } from './ordermessage.js'
 import { publicBase } from './payments.js'
 import { deleteSecret, getSecret, setSecret } from './secrets.js'
 import { enqueue, getSetting } from './services.js'
-import { linkError, linkMedia, linkOpen, linkQr, linkSend, linkedNumber, newMessageId, startLink, unlink, type LinkMessage } from './walink.js'
+import { linkAvatar, linkError, linkMedia, linkOpen, linkQr, linkRead, linkRevoke, linkSend, linkedNumber, newMessageId, startLink, unlink, type LinkMessage } from './walink.js'
+import { waReportRoutes } from './wareport.js'
 import { WinsapError, normPhone, winsap, winsapMedia, type WinsapMessage } from './winsap.js'
 
 type Q = Db | Tx
@@ -28,6 +30,12 @@ const setState = (q: Q, patch: object) => q.query(`INSERT INTO settings (key, va
 const viaWinsap = async (q: Q) => (await getState(q)).provider === 'winsap'
 const configured = async (db: Db) => (await viaWinsap(db)) ? !!(await getSecret(db, KEY)) : !!(await linkedNumber(db))
 const preview = (type: string, text?: string | null) => text?.trim() || ({ image: '📷 Foto', video: '🎬 Video', audio: '🎤 Audio', voice: '🎤 Nota de voz', document: '📎 Documento', sticker: 'Sticker', location: '📍 Ubicación' } as Record<string, string>)[type] || 'Mensaje'
+
+// Columnas donde una consulta ya está terminada.
+const closedIds = (cols: BoardColumn[]) => ['done', 'cancelled', ...cols.filter((c) => c.base === 'done' || c.base === 'cancelled').map((c) => c.id)]
+// Al contestar, la consulta sale de la espera.
+const answered = async (q: Q, id: number) => { const cols = await boardColumns(q), from = cols.filter((c) => c.base === 'waiting').map((c) => c.id); await q.query('UPDATE wa_conversations SET unread = 0, archived = false, stage = CASE WHEN stage = ANY($2) THEN $3 ELSE stage END WHERE id = $1', [id, ['waiting', ...from], chatColumn('processing', cols).id]) }
+const KEY_OF_ORDER = 'COALESCE(wa_chat, wa_phone(phone))'
 
 // ---------------------------------------------------------------- Conversaciones
 async function conversationFor(q: Q, c: { phone?: string | null; chatId?: string | null; name?: string | null; stage?: string }) {
@@ -59,15 +67,16 @@ export async function storeMessage(q: Q, m: LinkMessage): Promise<{ conversation
   const media = JSON.stringify(m.media ?? [])
   if (m.direction === 'outgoing') {
     if (await updateStatus(q, m)) return null
-    // Escrito desde el teléfono (o por otro programa con la misma cuenta): solo se suma si ya hay una conversación con esa persona.
-    const { rows } = await q.query('SELECT id FROM wa_conversations WHERE key = $1 OR chat_id = $2 LIMIT 1', [normPhone(m.to), m.chat_id])
+    let { rows } = await q.query('SELECT id FROM wa_conversations WHERE key = $1 OR chat_id = $2 LIMIT 1', [normPhone(m.to), m.chat_id])
+    // Escrito desde el teléfono a alguien nuevo: se abre su conversación. Con Winsap no, porque otros programas usan la misma cuenta.
+    if (!rows[0] && m.own) rows = [await conversationFor(q, { phone: m.to, chatId: m.chat_id, stage: 'done' })].filter(Boolean)
     if (!rows[0]) return null
     const ins = await q.query(`INSERT INTO wa_messages (conversation_id, provider_id, direction, type, body, media, status, error, created_at, raw) VALUES ($1,$2,'outgoing',$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (provider_id) DO NOTHING RETURNING id`,
       [rows[0].id, m.id, m.type, m.text, media, m.status, m.error, m.created_at, m.raw ?? null])
     if (ins.rows[0]) {
       await touch(q, rows[0].id, { text: preview(m.type, m.text), direction: 'outgoing', at: m.created_at })
       // Ya le contestaron: deja de estar «en espera» y sin leer.
-      await q.query(`UPDATE wa_conversations SET unread = 0, stage = CASE WHEN stage = 'waiting' THEN 'processing' ELSE stage END WHERE id = $1 AND (last_in_at IS NULL OR last_in_at <= $2)`, [rows[0].id, m.created_at])
+      if ((await q.query('SELECT 1 FROM wa_conversations WHERE id = $1 AND (last_in_at IS NULL OR last_in_at <= $2)', [rows[0].id, m.created_at])).rowCount) await answered(q, rows[0].id)
     }
     return null
   }
@@ -79,11 +88,13 @@ export async function storeMessage(q: Q, m: LinkMessage): Promise<{ conversation
   if (!rows[0].inserted) return null
   // Lo que viene del historial entra ya leído; solo lo de las últimas 24 horas pide atención.
   const recent = Date.now() - new Date(m.created_at).getTime() < 24 * 3600_000
+  const cols = await boardColumns(q), closed = closedIds(cols)
   await touch(q, conv.id, { text: preview(m.type, m.text), direction: 'incoming', at: m.created_at })
   await q.query(
-    `UPDATE wa_conversations SET last_in_at = GREATEST(last_in_at, $2), unread = unread + $3, archived = archived AND $3 = 0,
-       stage = CASE WHEN $3 = 1 AND stage = 'done' THEN 'waiting' WHEN $3 = 0 AND last_in_at IS NULL THEN 'done' ELSE stage END WHERE id = $1`, [conv.id, m.created_at, recent ? 1 : 0])
+    `UPDATE wa_conversations SET last_in_at = GREATEST(last_in_at, $2), unread = unread + $3, archived = archived AND $3 = 0, board_hidden = board_hidden AND $3 = 0,
+       board_pos = CASE WHEN $3 = 1 THEN NULL ELSE board_pos END, stage = CASE WHEN $3 = 1 AND stage = ANY($4) THEN $5 WHEN $3 = 0 AND last_in_at IS NULL THEN 'done' ELSE stage END WHERE id = $1`, [conv.id, m.created_at, recent ? 1 : 0, closed, chatColumn('waiting', cols).id])
   await linkOrder(q, conv.key, m.text)
+  if (recent) await q.query(`UPDATE orders SET board_pos = NULL WHERE board_pos IS NOT NULL AND ${KEY_OF_ORDER} = $1`, [conv.key]) // un mensaje nuevo sube la tarjeta
   return { conversation: conv, recent }
 }
 
@@ -164,7 +175,8 @@ export async function flushWhatsapp(db: Db) {
 async function sendDirect(db: Db, m: any, to: string): Promise<WinsapMessage> {
   const id = m.provider_id ?? newMessageId()
   await db.query('UPDATE outbox SET provider_id = $2 WHERE id = $1', [m.id, id])
-  await linkSend(to, String(m.body).slice(0, 4096), id)
+  const file = m.file_id ? (await db.query('SELECT name, mime, data FROM wa_files WHERE id = $1', [m.file_id])).rows[0] : undefined
+  await linkSend(to, String(m.body).slice(0, 4096), id, file)
   const { rows } = await db.query('SELECT delivery FROM outbox WHERE id = $1', [m.id])
   return { id, direction: 'outgoing', type: 'text', status: rows[0]?.delivery ?? 'queued', error: null, from: null, to, chat_id: to.includes('@') ? to : null, name: null, text: m.body, reference: null, created_at: new Date().toISOString() }
 }
@@ -261,6 +273,7 @@ export function startWhatsapp(db: Db, log: (e: unknown) => void) {
       await setState(db, { linked: null, lastError: reason, lastErrorAt: new Date().toISOString() })
       await notify(db, { type: 'chat_inquiry', title: 'WhatsApp se desconectó', body: reason, link: '/whatsapp?ver=conexion', dedupeKey: `wa-off:${Math.floor(Date.now() / 3600_000)}` })
     },
+    onRead: async (chat, phone) => { await db.query('UPDATE wa_conversations SET unread = 0 WHERE unread > 0 AND (chat_id = $1 OR key = $2)', [chat, normPhone(phone)]) },
     bodyOf: async (id) => (await db.query('SELECT body FROM outbox WHERE provider_id = $1 UNION ALL SELECT body FROM wa_messages WHERE provider_id = $1 LIMIT 1', [id])).rows[0]?.body ?? null,
   })
 }
@@ -289,17 +302,45 @@ async function liveStatus(key: string) {
 
 // ---------------------------------------------------------------- Tablero
 // Las columnas de un pedido salen de su estado real; mover una tarjeta usa las mismas acciones que «Pedidos en línea».
-const COLUMN: Record<string, string> = { pending: 'waiting', confirmed: 'pending', preparing: 'processing', ready_to_ship: 'processing', shipped: 'sent', ready_pickup: 'sent', delivered: 'done', picked_up: 'done' }
+const FILE_OK = /^(image\/(jpeg|png|webp)|video\/mp4|audio\/(mpeg|mp4|ogg|aac)|application\/(pdf|msword|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet))|text\/plain)$/
+const DEFAULT_TAGS = [['urgente', 'Urgente', '#d64545'], ['mayorista', 'Mayorista', '#7a5cd6'], ['escolar', 'Escolar', '#2f7bd9'], ['regalo', 'Regalo', '#c2478f'], ['reclamo', 'Reclamo', '#d98a10'], ['frecuente', 'Cliente frecuente', '#2c9a5b']].map(([id, name, color]) => ({ id, name, color }))
 const ORDER_KEY = 'COALESCE(o.wa_chat, wa_phone(o.phone))'
-const orderCard = (o: any) => {
+const orderCard = (o: any, cols: BoardColumn[]) => {
   const stage = stageOf(o)
   return { id: o.id, number: o.number, customer: o.customer_name, phone: o.phone, total: Number(o.total), units: o.units, items: o.items ?? undefined, method: o.delivery_method, city: o.city_name, address: o.address, payment_method: o.payment_method, payment_status: o.payment_status, delivery_status: o.delivery_status,
-    status: o.status, confirmed: !!o.confirmed_at, stage, stage_label: STAGE_TEXT[stage].label, column: COLUMN[stage] ?? null, created_at: o.created_at, exception: o.exception, cancel_requested: !!o.cancel_requested_at, channel: o.channel }
+    status: o.status, confirmed: !!o.confirmed_at, stage, stage_label: STAGE_TEXT[stage].label, column: columnOf(o, cols)?.id ?? null, created_at: o.created_at, exception: o.exception, cancel_requested: !!o.cancel_requested_at, channel: o.channel }
+}
+
+// Fotos de perfil: se piden de a una y con pausa, y se guardan tres días.
+const avatarOf = (x: any) => (x.has_avatar ? Math.floor(new Date(x.avatar_at).getTime() / 1000) : null)
+const waitingAvatars = new Set<number>()
+let avatarsRunning = false
+function wantAvatars(db: Db, list: { id: number; avatar_at: Date | null }[]) {
+  if (!linkOpen()) return
+  for (const c of list) if (!c.avatar_at || Date.now() - new Date(c.avatar_at).getTime() > 3 * 86400_000) waitingAvatars.add(c.id)
+  if (avatarsRunning || !waitingAvatars.size) return
+  avatarsRunning = true
+  void (async () => {
+    for (const id of waitingAvatars) {
+      waitingAvatars.delete(id)
+      const { rows } = await db.query('SELECT phone, chat_id FROM wa_conversations WHERE id = $1', [id])
+      const jid = rows[0]?.chat_id ?? (rows[0]?.phone ? rows[0].phone + '@s.whatsapp.net' : null)
+      const img = jid ? await linkAvatar(jid) : null
+      if (img !== undefined) await db.query('UPDATE wa_conversations SET avatar = $2, avatar_at = now() WHERE id = $1', [id, img])
+      await new Promise((r) => setTimeout(r, 600))
+    }
+  })().catch(() => {}).finally(() => { avatarsRunning = false })
 }
 
 export function whatsappRoutes(app: FastifyInstance, db: Db) {
   const use = (req: FastifyRequest) => requirePerm(req, 'whatsapp.use')
   const admin = (req: FastifyRequest) => requirePerm(req, 'settings.write')
+  const conv = async (id: number) => {
+    const { rows } = await db.query('SELECT * FROM wa_conversations WHERE id = $1', [id])
+    if (!rows[0]) throw new HttpError(404, 'Conversación no encontrada')
+    return rows[0]
+  }
+  const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().max(2147483647).parse((req.params as any).id)
 
   app.get('/whatsapp/status', async (req) => {
     use(req)
@@ -385,23 +426,122 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
 
   app.get('/whatsapp/board', async (req) => {
     use(req)
+    const cols = await boardColumns(db)
     const { rows: orders } = await db.query(
-      `SELECT o.*, (SELECT COALESCE(SUM(qty), 0)::int FROM order_items WHERE order_id = o.id) AS units, c.id AS conv_id, c.unread, c.last_text, c.last_direction, c.last_at, c.last_in_at
-       FROM orders o LEFT JOIN wa_conversations c ON c.key = ${ORDER_KEY}
-       WHERE o.status <> 'cancelled' AND (o.delivery_status <> 'delivered' OR o.delivered_at > now() - interval '7 days') ORDER BY o.id DESC LIMIT 400`)
+      `SELECT o.*, (SELECT COALESCE(SUM(qty), 0)::int FROM order_items WHERE order_id = o.id) AS units, c.id AS conv_id, c.unread, c.last_text, c.last_direction, c.last_at, c.last_in_at, c.avatar_at, c.avatar IS NOT NULL AS has_avatar, u.name AS assigned_name
+       FROM orders o LEFT JOIN users u ON u.id = o.assigned_to LEFT JOIN wa_conversations c ON c.key = ${ORDER_KEY}
+       WHERE NOT o.board_hidden AND CASE WHEN o.status = 'cancelled' THEN o.cancelled_at > now() - interval '7 days' ELSE o.delivery_status <> 'delivered' OR o.delivered_at > now() - interval '7 days' END ORDER BY o.id DESC LIMIT 400`)
     // Un chat cuyo dueño tiene un pedido en curso se ve en la tarjeta del pedido, no dos veces.
     const { rows: chats } = await db.query(
-      `SELECT c.* FROM wa_conversations c WHERE NOT c.archived AND c.last_in_at IS NOT NULL AND (c.stage <> 'done' OR c.last_at > now() - interval '7 days')
+      `SELECT c.id, c.name, c.custom_name, c.phone, c.unread, c.last_text, c.last_direction, c.last_at, c.last_in_at, c.stage, c.board_pos, c.board_tags, c.board_star, c.assigned_to, c.avatar_at, c.avatar IS NOT NULL AS has_avatar, u.name AS assigned_name FROM wa_conversations c LEFT JOIN users u ON u.id = c.assigned_to WHERE NOT c.archived AND NOT c.board_hidden AND c.last_in_at IS NOT NULL AND (c.stage <> ALL($1) OR c.last_at > now() - interval '7 days')
          AND NOT EXISTS (SELECT 1 FROM orders o WHERE ${ORDER_KEY} = c.key AND o.status <> 'cancelled' AND (o.delivery_status <> 'delivered' OR o.delivered_at >= c.last_in_at))
-       ORDER BY c.last_at DESC LIMIT 300`)
+       ORDER BY c.last_at DESC LIMIT 300`, [closedIds(cols)])
     const { rows: k } = await db.query(
       `SELECT (SELECT COUNT(*) FROM orders WHERE status <> 'cancelled' AND local_date(created_at) = local_date(now()))::int AS today, (SELECT COALESCE(SUM(total), 0) FROM orders WHERE status <> 'cancelled' AND local_date(created_at) = local_date(now())) AS today_total,
          (SELECT COALESCE(SUM(unread), 0) FROM wa_conversations WHERE NOT archived)::int AS unread, (SELECT COUNT(*) FROM wa_conversations WHERE NOT archived AND unread > 0)::int AS unread_chats`)
+    const extra = (x: any) => ({ board_pos: x.board_pos as number | null, tags: x.board_tags as string[], star: x.board_star as boolean, assigned: x.assigned_to ? { id: x.assigned_to as number, name: x.assigned_name as string } : null })
     const cards = [
-      ...orders.map((o) => ({ kind: 'order' as const, key: 'o' + o.id, column: COLUMN[stageOf(o)], order: orderCard(o), conversation: o.conv_id ? { id: o.conv_id, unread: o.unread, last_text: o.last_text, last_direction: o.last_direction, last_at: o.last_at } : null, at: o.last_in_at && o.last_in_at > o.created_at ? o.last_in_at : o.created_at })),
-      ...chats.map((c) => ({ kind: 'chat' as const, key: 'c' + c.id, column: c.stage, order: null, conversation: { id: c.id, name: c.custom_name ?? c.name, phone: c.phone, unread: c.unread, last_text: c.last_text, last_direction: c.last_direction, last_at: c.last_at }, at: c.last_in_at })),
-    ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
-    return { cards, kpis: { today: k[0].today, todayTotal: Number(k[0].today_total), unread: k[0].unread, unreadChats: k[0].unread_chats } }
+      ...orders.map((o) => ({ kind: 'order' as const, key: 'o' + o.id, column: columnOf(o, cols)?.id ?? null, order: orderCard(o, cols), conversation: o.conv_id ? { id: o.conv_id, avatar: avatarOf(o), unread: o.unread, last_text: o.last_text, last_direction: o.last_direction, last_at: o.last_at, last_in_at: o.last_in_at } : null, ...extra(o), at: o.last_in_at && o.last_in_at > o.created_at ? o.last_in_at : o.created_at })),
+      ...chats.map((c) => ({ kind: 'chat' as const, key: 'c' + c.id, column: chatColumn(c.stage, cols).id, order: null, conversation: { id: c.id, avatar: avatarOf(c), name: c.custom_name ?? c.name, phone: c.phone, unread: c.unread, last_text: c.last_text, last_direction: c.last_direction, last_at: c.last_at, last_in_at: c.last_in_at }, ...extra(c), at: c.last_in_at })),
+    ].map(({ board_pos, ...c }) => ({ ...c, pos: board_pos ?? new Date(c.at).getTime() / 1000 })).sort((a, b) => b.pos - a.pos)
+    wantAvatars(db, [...orders.filter((o) => o.conv_id).map((o) => ({ id: o.conv_id, avatar_at: o.avatar_at })), ...chats])
+    return { columns: cols.map(({ message, ...c }) => ({ ...c, sends: message.on && !!(message.text || message.pickup || message.chat) })), cards: cards.filter((c) => c.column), kpis: { today: k[0].today, todayTotal: Number(k[0].today_total), unread: k[0].unread, unreadChats: k[0].unread_chats } }
+  })
+
+  app.get('/whatsapp/board/config', async (req) => { admin(req); return { columns: await boardColumns(db), defaults: DEFAULT_COLUMNS, vars: VARS } })
+  app.put('/whatsapp/board/config', async (req) => {
+    admin(req)
+    const { columns } = z.object({ columns: z.array(columnSchema).min(5).max(14) }).parse(req.body)
+    if (new Set(columns.map((c) => c.id)).size !== columns.length) throw new HttpError(400, 'Hay columnas repetidas')
+    const NAME: Record<string, string> = { waiting: 'recién llegado', pending: 'confirmado', processing: 'en preparación', sent: 'enviado o listo para retirar', done: 'entregado' }
+    for (const b of BASES) if (b !== 'cancelled' && !columns.some((c) => c.base === b)) throw new HttpError(400, `Tiene que quedar al menos una columna para «${NAME[b]}»`)
+    await db.query(`INSERT INTO settings (key, value) VALUES ('whatsapp_board', $1) ON CONFLICT (key) DO UPDATE SET value = $1`, [JSON.stringify({ columns })])
+    await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.board','settings',$2)`, [req.user!.id, JSON.stringify({ columns: columns.map((c) => c.name) })])
+    return { ok: true }
+  })
+  // Quitar tarjetas del tablero: los pedidos siguen en «Pedidos en línea» y los chats en «Conversaciones».
+  app.post('/whatsapp/board/clean', async (req) => {
+    use(req)
+    const { columns } = z.object({ columns: z.array(z.string().max(40)).min(1, 'Elegí qué limpiar').max(14) }).parse(req.body)
+    const cols = await boardColumns(db), pick = cols.filter((c) => columns.includes(c.id))
+    let n = 0
+    const { rows } = await db.query(`SELECT * FROM orders WHERE NOT board_hidden AND (status = 'cancelled' OR delivery_status = 'delivered')`)
+    const ids = rows.filter((o) => pick.some((c) => c.id === columnOf(o, cols)?.id)).map((o) => o.id) // un pedido en curso nunca se esconde
+    if (ids.length) n += (await db.query('UPDATE orders SET board_hidden = true WHERE id = ANY($1)', [ids])).rowCount ?? 0
+    const { rows: chats } = await db.query('SELECT id, stage FROM wa_conversations WHERE NOT board_hidden AND NOT archived AND unread = 0')
+    const cids = chats.filter((c) => pick.some((x) => x.id === chatColumn(c.stage, cols).id)).map((c) => c.id)
+    if (cids.length) n += (await db.query('UPDATE wa_conversations SET board_hidden = true WHERE id = ANY($1)', [cids])).rowCount ?? 0
+    return { hidden: n }
+  })
+  // Limpiar la bandeja. Eliminar borra la copia del sistema; en el teléfono los chats siguen.
+  app.post('/whatsapp/inbox/clean', async (req) => {
+    const b = z.object({ action: z.enum(['read', 'archive', 'delete']), ids: z.array(z.number().int().positive()).max(5000).optional(), olderThan: z.number().int().min(0).max(3650).default(0) }).parse(req.body)
+    if (b.action === 'delete') admin(req); else use(req)
+    const where = `($1::int[] IS NULL OR id = ANY($1)) AND ($2 = 0 OR COALESCE(last_at, created_at) < now() - make_interval(days => $2))`, p = [b.ids ?? null, b.olderThan]
+    const { rowCount } = await db.query(b.action === 'read' ? `UPDATE wa_conversations SET unread = 0 WHERE unread > 0 AND ${where}` : b.action === 'archive' ? `UPDATE wa_conversations SET archived = true, unread = 0 WHERE NOT archived AND ${where}` : `DELETE FROM wa_conversations WHERE ${where}`, p)
+    if (b.action === 'delete') {
+      await db.query('DELETE FROM wa_files f WHERE NOT EXISTS (SELECT 1 FROM wa_messages m WHERE m.file_id = f.id) AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.file_id = f.id AND o.status = \'queued\')')
+      await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.delete_chats','whatsapp',$2)`, [req.user!.id, JSON.stringify({ chats: rowCount, ids: b.ids?.slice(0, 50), olderThan: b.olderThan })])
+    }
+    return { count: rowCount }
+  })
+  // Eliminar un mensaje: solo del sistema o, si lo mandamos nosotros, también del teléfono del cliente.
+  app.delete('/whatsapp/messages/:id', async (req) => {
+    const forAll = (req.query as any).todos === '1'
+    if (forAll) use(req); else admin(req)
+    const { rows } = await db.query('SELECT m.*, c.chat_id, c.phone FROM wa_messages m JOIN wa_conversations c ON c.id = m.conversation_id WHERE m.id = $1', [idOf(req)])
+    const m = rows[0]
+    if (!m) throw new HttpError(404, 'Mensaje no encontrado')
+    if (m.status === 'queued' && m.outbox_id) await db.query(`UPDATE outbox SET status = 'skipped', last_error = 'Eliminado antes de salir' WHERE id = $1 AND status = 'queued'`, [m.outbox_id])
+    if (forAll) {
+      if (m.direction !== 'outgoing') throw new HttpError(409, 'Solo se eliminan para todos los mensajes que mandaste vos')
+      if (Date.now() - new Date(m.created_at).getTime() > 48 * 3600_000) throw new HttpError(409, 'WhatsApp solo deja eliminar para todos los mensajes de los últimos dos días')
+      if (await viaWinsap(db)) throw new HttpError(409, 'Con Winsap hay que eliminarlo desde el teléfono')
+      if (m.provider_id && m.status !== 'queued') await linkRevoke(m.chat_id ?? m.phone + '@s.whatsapp.net', m.provider_id).catch(asHttp)
+      await db.query(`UPDATE wa_messages SET type = 'deleted', body = NULL, media = '[]', raw = NULL, file_id = NULL WHERE id = $1`, [m.id])
+    } else await db.query('DELETE FROM wa_messages WHERE id = $1', [m.id])
+    const { rows: l } = await db.query('SELECT type, body, direction FROM wa_messages WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1', [m.conversation_id])
+    await db.query('UPDATE wa_conversations SET last_text = $2, last_direction = $3 WHERE id = $1', [m.conversation_id, l[0] ? (l[0].type === 'deleted' ? 'Mensaje eliminado' : preview(l[0].type, l[0].body).slice(0, 300)) : null, l[0]?.direction ?? null])
+    await db.query(`INSERT INTO audit_log (user_id, action, entity, detail) VALUES ($1,'whatsapp.delete_message','whatsapp',$2)`, [req.user!.id, JSON.stringify({ message: m.id, conversation: m.conversation_id, forAll })])
+    return { ok: true }
+  })
+  app.get('/whatsapp/conversations/:id/avatar', async (req, reply) => {
+    use(req)
+    const { rows } = await db.query('SELECT avatar FROM wa_conversations WHERE id = $1', [idOf(req)])
+    if (!rows[0]?.avatar) throw new HttpError(404, 'Sin foto')
+    return reply.header('Cache-Control', 'private, max-age=259200').type('image/jpeg').send(rows[0].avatar)
+  })
+  waReportRoutes(app, db)
+
+  // Lo que se organiza a mano en una tarjeta (sea pedido o consulta): lugar, etiquetas, destacado y responsable.
+  app.get('/whatsapp/board/meta', async (req) => { use(req); return { tags: (await getSetting(db, 'whatsapp_tags')).list ?? DEFAULT_TAGS, staff: (await db.query(`SELECT id, name FROM users WHERE active AND role IN ('owner','admin','cashier','support') ORDER BY name`)).rows } })
+  app.put('/whatsapp/board/tags', async (req) => {
+    admin(req)
+    const { tags } = z.object({ tags: z.array(z.object({ id: z.string().regex(/^[a-z0-9-]{1,40}$/), name: z.string().trim().min(1, 'Falta el nombre').max(24), color: z.string().regex(/^#[0-9a-f]{6}$/i) })).max(20) }).parse(req.body)
+    await db.query(`INSERT INTO settings (key, value) VALUES ('whatsapp_tags', $1) ON CONFLICT (key) DO UPDATE SET value = $1`, [JSON.stringify({ list: tags })])
+    return { ok: true }
+  })
+  app.put('/whatsapp/cards/:key', async (req) => {
+    use(req)
+    const m = /^([oc])(\d{1,9})$/.exec(String((req.params as any).key))
+    if (!m) throw new HttpError(404, 'Tarjeta no encontrada')
+    const b = z.object({ pos: z.number().finite(), tags: z.array(z.string().max(40)).max(10), star: z.boolean(), assignedTo: z.number().int().positive().nullable(), stage: z.string().max(40), undo: z.boolean(), dropMessage: z.number().int(), hidden: z.boolean() }).partial().parse(req.body)
+    if (b.assignedTo && !(await db.query('SELECT 1 FROM users WHERE id = $1 AND active', [b.assignedTo])).rowCount) throw new HttpError(404, 'Usuario inexistente')
+    if (b.stage && m[1] === 'o') throw new HttpError(400, 'Un pedido se mueve con sus propios pasos')
+    const sets: string[] = [], params: unknown[] = [Number(m[2])]
+    const set = (col: string, v: unknown) => { if (v !== undefined) { params.push(v); sets.push(`${col} = $${params.length}`) } }
+    set('board_pos', b.pos); set('board_tags', b.tags); set('board_star', b.star); set('assigned_to', b.assignedTo); set('board_hidden', b.hidden)
+    let messageId: number | null = null
+    if (m[1] === 'c' && b.stage) {
+      const column = (await boardColumns(db)).find((c) => c.id === b.stage)
+      if (!column) throw new HttpError(404, 'Esa columna ya no existe: actualizá la página')
+      set('stage', column.id)
+      const c = await conv(Number(m[2])), text = b.undo ? null : await chatText(db, column, c.custom_name ?? c.name)
+      if (b.dropMessage) await db.query(`DELETE FROM outbox WHERE id = $1 AND status = 'queued' AND claimed_at IS NULL AND kind = 'auto' AND dedupe_key LIKE $2`, [b.dropMessage, `wa:chat-col:${c.id}:%`])
+      if (text && c.stage !== column.id) messageId = (await db.query(`INSERT INTO outbox (to_phone, audience, body, dedupe_key, next_try_at) VALUES ($1,'customer',$2,$3, now() + interval '8 seconds') RETURNING id`, [c.phone ?? c.chat_id, text, `wa:chat-col:${c.id}:${Date.now()}`])).rows[0].id
+    }
+    if (sets.length && !(await db.query(`UPDATE ${m[1] === 'o' ? 'orders' : 'wa_conversations'} SET ${sets.join(', ')} WHERE id = $1`, params)).rowCount) throw new HttpError(404, 'Tarjeta no encontrada')
+    return { ok: true, message: messageId }
   })
 
   app.get('/whatsapp/conversations', async (req) => {
@@ -410,52 +550,71 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
     const p: unknown[] = []
     const w = [q.archived === '1' ? 'c.archived' : 'NOT c.archived']
     if (q.unread === '1') w.push('c.unread > 0')
+    const day = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
+    if (day(q.from) || day(q.to)) { const a = `$${p.push(day(q.from))}::date`, b = `$${p.push(day(q.to))}::date`; w.push(`EXISTS (SELECT 1 FROM wa_messages m WHERE m.conversation_id = c.id AND (${a} IS NULL OR local_date(m.created_at) >= ${a}) AND (${b} IS NULL OR local_date(m.created_at) <= ${b}))`) }
     if (q.q) {
-      p.push(`%${q.q}%`); const digits = q.q.replace(/\D/g, '').replace(/^0/, ''); p.push(digits.length >= 4 ? `%${digits}%` : '\u0001')
-      w.push(`(c.custom_name ILIKE $1 OR c.name ILIKE $1 OR c.phone LIKE $2 OR EXISTS (SELECT 1 FROM orders o WHERE ${ORDER_KEY} = c.key AND (o.number ILIKE $1 OR o.customer_name ILIKE $1)))`)
+      const digits = q.q.replace(/\D/g, '').replace(/^0/, ''), a = `$${p.push(`%${q.q}%`)}`, b = `$${p.push(digits.length >= 4 ? `%${digits}%` : '\u0001')}`
+      w.push(`(c.custom_name ILIKE ${a} OR c.name ILIKE ${a} OR c.phone LIKE ${b} OR EXISTS (SELECT 1 FROM orders o WHERE ${ORDER_KEY} = c.key AND (o.number ILIKE ${a} OR o.customer_name ILIKE ${a})) OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.conversation_id = c.id AND m.body ILIKE ${a}))`)
     }
-    return (await db.query(
-      `SELECT c.id, COALESCE(c.custom_name, c.name) AS name, c.phone, c.stage, c.archived, c.unread, c.last_text, c.last_direction, c.last_at, (SELECT o.number FROM orders o WHERE ${ORDER_KEY} = c.key ORDER BY o.id DESC LIMIT 1) AS order_number
-       FROM wa_conversations c WHERE ${w.join(' AND ')} ORDER BY c.last_at DESC NULLS LAST LIMIT 150`, p)).rows
+    const { rows } = await db.query(
+      `SELECT c.id, COALESCE(c.custom_name, c.name, (SELECT o.customer_name FROM orders o WHERE ${ORDER_KEY} = c.key ORDER BY o.id DESC LIMIT 1)) AS name, c.phone, c.avatar_at, c.avatar IS NOT NULL AS has_avatar, (SELECT m.status FROM wa_messages m WHERE m.conversation_id = c.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_status, c.stage, c.archived, c.unread, c.last_text, c.last_direction, c.last_at, (SELECT o.number FROM orders o WHERE ${ORDER_KEY} = c.key ORDER BY o.id DESC LIMIT 1) AS order_number
+       FROM wa_conversations c WHERE ${w.join(' AND ')} ORDER BY c.last_at DESC NULLS LAST LIMIT 150`, p)
+    wantAvatars(db, rows)
+    return rows.map(({ avatar_at, has_avatar, ...c }) => ({ ...c, avatar: avatarOf({ avatar_at, has_avatar }) }))
   })
 
-  const conv = async (id: number) => {
-    const { rows } = await db.query('SELECT * FROM wa_conversations WHERE id = $1', [id])
-    if (!rows[0]) throw new HttpError(404, 'Conversación no encontrada')
-    return rows[0]
-  }
-  const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().max(2147483647).parse((req.params as any).id)
   app.get('/whatsapp/conversations/:id', async (req) => {
     use(req)
-    const c = await conv(idOf(req))
-    const [msgs, orders] = await Promise.all([
-      db.query(`SELECT * FROM (SELECT m.id, m.direction, m.type, m.body, m.media, m.status, m.error, m.created_at, u.name AS user_name, ob.kind, ob.last_error FROM wa_messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN outbox ob ON ob.id = m.outbox_id WHERE m.conversation_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT 300) x ORDER BY created_at, id`, [c.id]),
+    const c = await conv(idOf(req)), f = req.query as Record<string, string | undefined>
+    // Sin filtro: lo último. Con fecha: desde ese día. Con texto: solo los que lo contienen.
+    const date = f.date && /^\d{4}-\d{2}-\d{2}$/.test(f.date) ? f.date : null, find = f.q?.trim() ? `%${f.q.trim()}%` : null
+    const [msgs, orders, cols] = await Promise.all([
+      db.query(`SELECT * FROM (SELECT m.id, m.direction, m.type, m.body, m.media, m.status, m.error, m.created_at, m.outbox_id IS NULL AS from_phone, u.name AS user_name, ob.kind, ob.last_error FROM wa_messages m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN outbox ob ON ob.id = m.outbox_id WHERE m.conversation_id = $1 AND ($2::date IS NULL OR local_date(m.created_at) >= $2::date) AND ($3::text IS NULL OR m.body ILIKE $3) ORDER BY m.created_at ${date ? 'ASC' : 'DESC'}, m.id ${date ? 'ASC' : 'DESC'} LIMIT 300) x ORDER BY created_at, id`, [c.id, date, find]),
       db.query(`SELECT o.*, (SELECT json_agg(json_build_object('name', name, 'qty', qty, 'price', unit_price) ORDER BY id) FROM order_items WHERE order_id = o.id) AS items FROM orders o WHERE ${ORDER_KEY} = $1 ORDER BY o.id DESC LIMIT 10`, [c.key]),
+      boardColumns(db),
     ])
-    return { id: c.id, name: c.custom_name ?? c.name, wa_name: c.name, phone: c.phone, stage: c.stage, note: c.note, archived: c.archived, unread: c.unread, messages: msgs.rows, orders: orders.rows.map(orderCard) }
+    wantAvatars(db, [c])
+    return { id: c.id, name: c.custom_name ?? c.name ?? orders.rows[0]?.customer_name ?? null, wa_name: c.name, phone: c.phone, avatar: avatarOf({ has_avatar: !!c.avatar, avatar_at: c.avatar_at }), created_at: c.created_at, stage: chatColumn(c.stage, cols).id, columns: cols.map(({ id, name }) => ({ id, name })), note: c.note, archived: c.archived, unread: c.unread, messages: msgs.rows, orders: orders.rows.map((o) => orderCard(o, cols)) }
   })
-  app.post('/whatsapp/conversations/:id/read', async (req) => { use(req); await db.query('UPDATE wa_conversations SET unread = 0 WHERE id = $1', [idOf(req)]); return { ok: true } })
+  app.post('/whatsapp/conversations/:id/read', async (req) => {
+    use(req)
+    const c = await conv(idOf(req))
+    await db.query('UPDATE wa_conversations SET unread = 0 WHERE id = $1', [c.id])
+    // También queda leído en el teléfono, igual que en WhatsApp Web.
+    if (c.unread > 0 && !(await viaWinsap(db))) {
+      const { rows } = await db.query(`SELECT provider_id FROM wa_messages WHERE conversation_id = $1 AND direction = 'incoming' AND provider_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT $2`, [c.id, Math.min(c.unread, 50)])
+      void linkRead(c.chat_id ?? c.phone + '@s.whatsapp.net', rows.map((r) => r.provider_id)).catch(() => {})
+    }
+    return { ok: true }
+  })
   app.put('/whatsapp/conversations/:id', async (req) => {
     use(req)
     const c = await conv(idOf(req))
-    const b = z.object({ stage: z.enum(['waiting', 'pending', 'processing', 'sent', 'done']), name: z.string().trim().max(120), note: z.string().trim().max(1000), archived: z.boolean() }).partial().parse(req.body)
-    await db.query('UPDATE wa_conversations SET stage = COALESCE($2, stage), custom_name = CASE WHEN $3::text IS NULL THEN custom_name ELSE NULLIF($3, \'\') END, note = CASE WHEN $4::text IS NULL THEN note ELSE NULLIF($4, \'\') END, archived = COALESCE($5, archived) WHERE id = $1',
-      [c.id, b.stage ?? null, b.name ?? null, b.note ?? null, b.archived ?? null])
+    const b = z.object({ name: z.string().trim().max(120), note: z.string().trim().max(1000), archived: z.boolean() }).partial().parse(req.body)
+    await db.query('UPDATE wa_conversations SET custom_name = CASE WHEN $2::text IS NULL THEN custom_name ELSE NULLIF($2, \'\') END, note = CASE WHEN $3::text IS NULL THEN note ELSE NULLIF($3, \'\') END, archived = COALESCE($4, archived) WHERE id = $1',
+      [c.id, b.name ?? null, b.note ?? null, b.archived ?? null])
     return { ok: true }
   })
   app.post('/whatsapp/conversations/:id/messages', async (req, reply) => {
     use(req)
     const c = await conv(idOf(req))
-    const b = z.object({ text: z.string().trim().min(1).max(4000), key: z.string().max(60).optional() }).parse(req.body)
+    const b = z.object({ text: z.string().trim().max(4000).default(''), key: z.string().max(60).optional(), file: z.object({ name: z.string().trim().min(1).max(150), mime: z.string().regex(FILE_OK, 'Ese tipo de archivo no se puede mandar'), data: z.string().min(1) }).optional() }).parse(req.body)
+    if (!b.text && !b.file) throw new HttpError(400, 'Escribí un mensaje o elegí un archivo')
+    const data = b.file ? Buffer.from(b.file.data.replace(/^data:[^,]*,/, ''), 'base64') : null
+    if (data && (!data.length || data.length > 10 * 1024 * 1024)) throw new HttpError(400, 'El archivo pesa demasiado: hasta 10 MB')
+    if (data && (await viaWinsap(db))) throw new HttpError(409, 'Los archivos se mandan con el número conectado por QR')
     if (!(await configured(db))) throw new HttpError(409, 'WhatsApp no está conectado: escaneá el QR en la pestaña Conexión')
     // Doble clic o reintento con la misma clave: no se manda dos veces.
     const outboxId = await withTx(db, async (tx) => {
       const ob = await tx.query(`INSERT INTO outbox (to_phone, audience, body, kind, dedupe_key) VALUES ($1,'customer',$2,'chat',$3) ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`, [c.phone ?? c.chat_id, b.text, b.key ? `chat:${c.id}:${b.key}` : null])
       if (!ob.rows[0]) return null
-      await tx.query(`INSERT INTO wa_messages (conversation_id, outbox_id, direction, body, status, user_id) VALUES ($1,$2,'outgoing',$3,'queued',$4)`, [c.id, ob.rows[0].id, b.text, req.user!.id])
-      await touch(tx, c.id, { text: b.text, direction: 'outgoing', at: new Date() })
+      const type = !b.file ? 'text' : b.file.mime.startsWith('image/') ? 'image' : b.file.mime.startsWith('video/') ? 'video' : b.file.mime.startsWith('audio/') ? 'audio' : 'document'
+      const fileId = b.file ? (await tx.query('INSERT INTO wa_files (name, mime, data) VALUES ($1,$2,$3) RETURNING id', [b.file.name, b.file.mime, data])).rows[0].id : null
+      if (fileId) await tx.query('UPDATE outbox SET file_id = $2 WHERE id = $1', [ob.rows[0].id, fileId])
+      await tx.query(`INSERT INTO wa_messages (conversation_id, outbox_id, direction, body, status, user_id, type, media, file_id) VALUES ($1,$2,'outgoing',$3,'queued',$4,$5,$6,$7)`, [c.id, ob.rows[0].id, b.text || null, req.user!.id, type, JSON.stringify(b.file ? [{ ready: true, mime_type: b.file.mime, filename: b.file.name, size: data!.length }] : []), fileId])
+      await touch(tx, c.id, { text: preview(type, b.text), direction: 'outgoing', at: new Date() })
       // Al contestar, la consulta deja de estar «en espera».
-      await tx.query(`UPDATE wa_conversations SET unread = 0, archived = false, stage = CASE WHEN stage = 'waiting' THEN 'processing' ELSE stage END WHERE id = $1`, [c.id])
+      await answered(tx, c.id)
       return ob.rows[0].id as number
     })
     await flushWhatsapp(db)
@@ -475,11 +634,12 @@ export function whatsappRoutes(app: FastifyInstance, db: Db) {
   })
   app.get('/whatsapp/messages/:id/media', async (req, reply) => {
     use(req)
-    const { rows } = await db.query('SELECT provider_id, media, raw FROM wa_messages WHERE id = $1', [idOf(req)])
+    const { rows } = await db.query('SELECT provider_id, media, raw, file_id FROM wa_messages WHERE id = $1', [idOf(req)])
     const key = await getSecret(db, KEY)
-    if (!rows[0]?.provider_id || !rows[0].media.length) throw new HttpError(404, 'Este mensaje no tiene archivo')
-    if (!key && !rows[0].raw) throw new HttpError(409, 'WhatsApp no está conectado')
-    const f = await (rows[0].raw ? linkMedia(rows[0].raw) : winsapMedia(key!, rows[0].provider_id)).catch(asHttp)
+    const own = rows[0]?.file_id ? (await db.query('SELECT mime, data FROM wa_files WHERE id = $1', [rows[0].file_id])).rows[0] : null
+    if (!own && (!rows[0]?.provider_id || !rows[0].media.length)) throw new HttpError(404, 'Este mensaje no tiene archivo')
+    if (!own && !key && !rows[0].raw) throw new HttpError(409, 'WhatsApp no está conectado')
+    const f = own ?? await (rows[0].raw ? linkMedia(rows[0].raw) : winsapMedia(key!, rows[0].provider_id)).catch(asHttp)
     // El archivo viene de un desconocido: solo se muestran los tipos que el navegador no ejecuta; el resto se descarga.
     const safe = /^(image\/(jpeg|png|webp|gif)|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)$/.test(f!.mime)
     reply.header('Cache-Control', 'private, max-age=86400')

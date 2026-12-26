@@ -42,7 +42,7 @@ void CHANNEL_OF
 
 // Aviso al cliente por los canales habilitados (en el perfil, WhatsApp y correo). El estado del pedido ya está guardado:
 // si un envío falla se reintenta desde la cola sin duplicarse (dedupeKey).
-export async function notifyCustomer(q: Q, order: any, n: { type: string; title: string; body: string; dedupeKey: string }) {
+export async function notifyCustomer(q: Q, order: any, n: { type: string; title: string; body: string; dedupeKey: string; whatsapp?: string | null }) {
   let prefs: any = {}
   if (order.account_id) {
     const { rows } = await q.query('SELECT notif_prefs, email FROM customer_accounts WHERE id = $1', [order.account_id])
@@ -53,7 +53,7 @@ export async function notifyCustomer(q: Q, order: any, n: { type: string; title:
     }
   }
   const text = `${n.title}: ${n.body} Pedido ${order.number}.`
-  if (order.phone && prefs[n.type]?.whatsapp !== false) await enqueue(q, { phone: order.phone, dedupeKey: 'wa:' + n.dedupeKey, body: text })
+  if (order.phone && n.whatsapp !== null && prefs[n.type]?.whatsapp !== false) await enqueue(q, { phone: order.phone, dedupeKey: 'wa:' + n.dedupeKey, body: n.whatsapp ?? text })
   const email = order.email
   if (email && prefs[n.type]?.email !== false) {
     await q.query(`INSERT INTO outbox (to_phone, audience, body, dedupe_key, channel, to_email, subject) VALUES (NULL,'customer',$1,$2,'email',$3,$4) ON CONFLICT (dedupe_key) DO NOTHING`,

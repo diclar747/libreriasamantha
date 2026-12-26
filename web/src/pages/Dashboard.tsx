@@ -12,19 +12,19 @@ function Bars({ rows, value = (r: any) => r.value, name = (r: any) => r.name, fm
   return <>{rows.map((r, i) => <div className="hbar" key={i}><span>{name(r)}</span><b className="num">{fmt(value(r))}</b><div className="track"><div className="fill" style={{ width: `${(Math.max(value(r), 0) / max) * 100}%` }} /></div></div>)}</>
 }
 
-function Series({ rows, a, b, labelA, labelB }: { rows: any[]; a: (r: any) => number; b?: (r: any) => number; labelA: string; labelB?: string }) {
+export function Series({ rows, a, b, labelA, labelB, fmt = money }: { rows: any[]; a: (r: any) => number; b?: (r: any) => number; labelA: string; labelB?: string; fmt?: (n: number) => string }) {
   const max = Math.max(...rows.flatMap((r) => [a(r), b ? b(r) : 0]), 1)
   return (
     <>
-      <div className="bars" role="img" aria-label={labelA} style={{ gap: b ? 3 : undefined }}>
+      <div className="bars" role="img" aria-label={labelA} style={{ gap: b ? 3 : undefined, ...(rows.length > 14 ? { gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` } : {}) }}>
         {rows.map((r, i) => (
           <div key={i} style={{ display: 'flex', alignItems: 'flex-end', gap: 2, flex: 1, height: '100%' }}>
-            <div className="bar" style={{ height: `${(a(r) / max) * 100}%`, flex: 1 }}><span>{fmtDate(r.day)} · {labelA}: {gs(a(r))}</span></div>
-            {b && <div className="bar" style={{ height: `${(b(r) / max) * 100}%`, flex: 1, background: 'var(--margin)' }}><span>{fmtDate(r.day)} · {labelB}: {gs(b(r))}</span></div>}
+            <div className="bar" style={{ height: `${(a(r) / max) * 100}%`, flex: 1 }}><span>{fmtDate(r.day)} · {labelA}: {fmt(a(r))}</span></div>
+            {b && <div className="bar" style={{ height: `${(b(r) / max) * 100}%`, flex: 1, background: 'var(--margin)' }}><span>{fmtDate(r.day)} · {labelB}: {fmt(b(r))}</span></div>}
           </div>
         ))}
       </div>
-      <p className="muted" style={{ margin: '8px 0 0' }}>{labelA}{labelB ? ` (azul) y ${labelB} (naranja)` : ''} · máximo {gs(max)}</p>
+      <p className="muted" style={{ margin: '8px 0 0' }}>{labelA}{labelB ? ` (azul) y ${labelB} (naranja)` : ''} · máximo {fmt(max)}</p>
     </>
   )
 }

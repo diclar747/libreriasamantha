@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requirePerm } from './auth.js'
+import { BASES, baseOf, boardColumns, columnOf, columnText, type BoardColumn } from './board.js'
 import { HttpError, withTx, type Db, type Tx } from './db/client.js'
 import { fulfillOrder, releaseReservation } from './orders.js'
 import { flowFor, logOrder, notifyCustomer, stageOf, STAGE_TEXT } from './orderflow.js'
 import { processSaleReturn } from './routes/sales.js'
-import { getSetting, submitInvoice } from './services.js'
+import { enqueue, getSetting, submitInvoice } from './services.js'
 
 const dstr = (v: unknown) => (v instanceof Date ? new Date(v.getTime() - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : v == null ? null : String(v).slice(0, 10))
 
@@ -145,17 +146,19 @@ export function orderAdminRoutes2(app: FastifyInstance, db: Db) {
     perm(req)
     const id = Number((req.params as any).id)
     const { note } = z.object({ note: z.string().max(300).optional() }).parse(req.body ?? {})
-    return withTx(db, async (tx) => {
+    return withTx(db, (tx) => confirmStep(tx, id, req.user!.id, note))
+  })
+  // quiet: paso intermedio de un movimiento largo; queda en el historial pero al cliente se le avisa solo el último.
+  async function confirmStep(tx: Tx, id: number, userId: number, note?: string, quiet = false, column?: BoardColumn) {
       const o = await loadLocked(tx, id)
       if (o.status === 'cancelled') throw new HttpError(409, 'El pedido está cancelado')
       if (o.confirmed_at) throw new HttpError(409, 'El pedido ya está confirmado')
       if (o.payment_method !== 'cod' && o.payment_status !== 'approved') throw new HttpError(409, 'Un pedido prepago se confirma al validar el pago')
       await tx.query('UPDATE orders SET confirmed_at = now() WHERE id = $1', [id])
-      await logOrder(tx, id, { kind: 'order', from: 'pending', to: 'confirmed', title: 'Pedido confirmado', note, userId: req.user!.id })
-      await notifyCustomer(tx, o, { type: 'order_status', title: 'Pedido confirmado', body: STAGE_TEXT.confirmed.customer, dedupeKey: `confirmed:${id}` })
+      await logOrder(tx, id, { kind: 'order', from: 'pending', to: 'confirmed', title: 'Pedido confirmado', note, userId })
+      if (!quiet) await notifyCustomer(tx, o, { type: 'order_status', title: 'Pedido confirmado', body: STAGE_TEXT.confirmed.customer, dedupeKey: `confirmed:${id}`, whatsapp: await columnText(tx, column ?? (await boardColumns(tx)).find((c) => c.base === 'pending'), o) })
       return { stage: 'confirmed' }
-    })
-  })
+  }
 
   const deliveryBody = z.object({
     status: z.enum(['preparing', 'ready', 'dispatched', 'delivered', 'incident']),
@@ -169,7 +172,11 @@ export function orderAdminRoutes2(app: FastifyInstance, db: Db) {
     perm(req)
     const id = Number((req.params as any).id)
     const b = deliveryBody.parse(req.body)
-    const out = await withTx(db, async (tx) => {
+    const out = await withTx(db, (tx) => deliveryStep(tx, id, b, req.user!.id))
+    if (out.invoiceId) await submitInvoice(db, out.invoiceId)
+    return out
+  })
+  async function deliveryStep(tx: Tx, id: number, b: z.infer<typeof deliveryBody>, userId: number, quiet = false, column?: BoardColumn) {
       const o = await loadLocked(tx, id)
       if (o.status === 'cancelled') throw new HttpError(409, 'El pedido está cancelado')
       const cod = o.payment_method === 'cod'
@@ -186,27 +193,27 @@ export function orderAdminRoutes2(app: FastifyInstance, db: Db) {
       let invoiceId: number | null = null
       // contra entrega: se cobra en la entrega, en la caja abierta de quien entrega
       if (b.status === 'delivered' && cod && o.payment_status !== 'approved') {
-        const { rows: ses } = await tx.query(`SELECT id, account_id FROM cash_sessions WHERE user_id = $1 AND status = 'open'`, [req.user!.id])
+        const { rows: ses } = await tx.query(`SELECT id, account_id FROM cash_sessions WHERE user_id = $1 AND status = 'open'`, [userId])
         if (!ses[0]) throw new HttpError(409, 'Abrí tu caja para registrar el cobro contra entrega')
         const { rows: items } = await tx.query(`SELECT oi.*, p.cost, p.cost_includes_vat, p.tax_rate, p.price AS list_price FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.order_id = $1 ORDER BY oi.product_id`, [id])
         await tx.query('SELECT 1 FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE', [items.map((i) => i.product_id)])
-        invoiceId = (await fulfillOrder(tx, o, items, { method: 'cash', userId: req.user!.id, sessionId: ses[0].id, sessionAccountId: ses[0].account_id, reference: 'Contra entrega' })).invoiceId
+        invoiceId = (await fulfillOrder(tx, o, items, { method: 'cash', userId: userId, sessionId: ses[0].id, sessionAccountId: ses[0].account_id, reference: 'Contra entrega' })).invoiceId
       }
       const sets = ['delivery_status = $2']
       const params: unknown[] = [id, b.status]
       const set = (col: string, v: unknown) => { params.push(v); sets.push(`${col} = $${params.length}`) }
-      if (b.status === 'preparing') { sets.push('preparing_at = COALESCE(preparing_at, now())'); if (!o.assigned_to) set('assigned_to', req.user!.id) }
+      if (b.status === 'preparing') { sets.push('preparing_at = COALESCE(preparing_at, now())'); if (!o.assigned_to) set('assigned_to', userId) }
       if (b.status === 'ready') sets.push('ready_at = now()')
       if (b.status === 'dispatched') { set('dispatched_at', b.dispatchedAt ?? new Date().toISOString()); if (b.carrier) set('carrier', b.carrier); if (b.trackingNumber) set('tracking_number', b.trackingNumber); if (b.trackingUrl) set('tracking_url', b.trackingUrl); if (b.etaDate) set('eta_date', b.etaDate) }
-      if (b.status === 'delivered') { sets.push(`status = 'completed'`, 'delivered_at = now()'); set('received_by', b.receivedBy); set('delivered_by', req.user!.id) }
+      if (b.status === 'delivered') { sets.push(`status = 'completed'`, 'delivered_at = now()'); set('received_by', b.receivedBy); set('delivered_by', userId) }
       if (b.deliveryCost != null) set('delivery_cost', b.deliveryCost)
       if (b.visibleNote) set('customer_note', b.visibleNote)
       await tx.query(`UPDATE orders SET ${sets.join(', ')} WHERE id = $1`, params)
-      if (b.status === 'incident') await tx.query('INSERT INTO delivery_attempts (order_id, reason, user_id, rescheduled_for) VALUES ($1,$2,$3,$4)', [id, b.reason ?? b.note, req.user!.id, b.rescheduleFor ?? null])
+      if (b.status === 'incident') await tx.query('INSERT INTO delivery_attempts (order_id, reason, user_id, rescheduled_for) VALUES ($1,$2,$3,$4)', [id, b.reason ?? b.note, userId, b.rescheduleFor ?? null])
       const title: Record<string, string> = { preparing: 'En preparación', ready: pickup ? 'Listo para retirar' : 'Listo para envío', dispatched: 'Enviado', delivered: pickup ? 'Retirado' : 'Entregado', incident: 'Incidencia de entrega' }
-      await logOrder(tx, id, { kind: b.status === 'dispatched' ? 'shipment' : 'delivery', from, to: b.status, title: title[b.status], userId: req.user!.id, visible: true,
+      await logOrder(tx, id, { kind: b.status === 'dispatched' ? 'shipment' : 'delivery', from, to: b.status, title: title[b.status], userId: userId, visible: true,
         note: b.status === 'incident' ? `${b.reason ?? b.note}${b.rescheduleFor ? ` · nuevo intento: ${b.rescheduleFor}` : ''}` : b.status === 'dispatched' ? [b.carrier && `Transporte: ${b.carrier}`, b.trackingNumber && `Seguimiento: ${b.trackingNumber}`, b.etaDate && `Llega aprox. el ${b.etaDate}`, b.visibleNote].filter(Boolean).join(' · ') || null : b.status === 'delivered' ? `${pickup ? 'Retiró' : 'Recibió'}: ${b.receivedBy}` : b.visibleNote ?? null })
-      if (b.note && b.status !== 'incident') await tx.query('INSERT INTO order_notes (order_id, author_type, user_id, visible, note) VALUES ($1,$2,$3,false,$4)', [id, 'staff', req.user!.id, b.note])
+      if (b.note && b.status !== 'incident') await tx.query('INSERT INTO order_notes (order_id, author_type, user_id, visible, note) VALUES ($1,$2,$3,false,$4)', [id, 'staff', userId, b.note])
       const copy: Record<string, [string, string, string]> = {
         preparing: ['order_status', 'En preparación', 'Estamos preparando tus productos.'],
         ready: ['order_status', pickup ? 'Listo para retirar' : 'Listo para envío', pickup ? 'Tu compra está disponible para retirar en el local.' : 'Tu pedido está preparado para despacharse.'],
@@ -215,21 +222,71 @@ export function orderAdminRoutes2(app: FastifyInstance, db: Db) {
         incident: ['incident', 'Tuvimos un inconveniente con la entrega', `${b.reason ?? b.note}. Coordinamos un nuevo intento.`],
       }
       const [type, ttl, body] = copy[b.status]
-      await notifyCustomer(tx, o, { type, title: ttl, body, dedupeKey: `ds:${id}:${b.status}:${o.delivery_status}:${b.status === 'incident' ? Date.now() : ''}` })
+      // El texto de WhatsApp sale de la columna del tablero; «Listo para envío» e incidencias no cambian de columna y usan el aviso común.
+      const base = b.status === 'preparing' ? 'processing' : b.status === 'dispatched' || (b.status === 'ready' && pickup) ? 'sent' : b.status === 'delivered' ? 'done' : null
+      const eta = b.etaDate ? `Llega aproximadamente el ${b.etaDate.split('-').reverse().join('/')}.` : ''
+      const whatsapp = base ? await columnText(tx, column ?? (await boardColumns(tx)).find((c) => c.base === base), o, { envio: [b.carrier && `Lo lleva ${b.carrier}.`, eta, b.visibleNote].filter(Boolean).join(' ') }) : undefined
+      if (!quiet) await notifyCustomer(tx, o, { type, title: ttl, body, dedupeKey: `ds:${id}:${b.status}:${o.delivery_status}:${b.status === 'incident' ? Date.now() : ''}`, whatsapp })
       return { delivery_status: b.status, invoiceId }
+  }
+
+  // Mover un pedido en el tablero a cualquier columna. Hacia adelante recorre los pasos reales (con sus controles) en una sola
+  // operación: si uno falla no queda a medias. Hacia atrás solo corrige el estado, mientras no se haya entregado.
+  const STAGES: Record<string, string[]> = { waiting: ['pending'], pending: ['confirmed'], processing: ['preparing'], sent: ['shipped', 'ready_pickup'], done: ['delivered', 'picked_up'] }
+  app.post('/orders/:id/move', async (req) => {
+    perm(req)
+    const id = Number((req.params as any).id), userId = req.user!.id
+    const b = deliveryBody.pick({ carrier: true, etaDate: true, visibleNote: true, receivedBy: true, reason: true }).extend({ to: z.string().max(40), undo: z.boolean().default(false) }).parse(req.body)
+    let invoiceId: number | null = null
+    const out = await withTx(db, async (tx) => {
+      const cols = await boardColumns(tx), column = cols.find((c) => c.id === b.to)
+      if (!column) throw new HttpError(404, 'Esa columna ya no existe: actualizá la página')
+      const o = await loadLocked(tx, id), base = baseOf(o), was = columnOf(o, cols)
+      if (was?.id === column.id) return { moved: false }
+      if (o.status === 'cancelled') throw new HttpError(409, 'Un pedido cancelado no se reactiva: el stock ya se liberó. Hace falta un pedido nuevo.')
+      if (o.delivery_status === 'incident') throw new HttpError(409, 'El pedido tiene una incidencia de entrega: abrilo para resolverla')
+      // El aviso que todavía no salió ya no corresponde: se saca de la cola (si se vuelve a avanzar, sale de nuevo).
+      const pending = [`wa:ds:${id}:%`, `em:ds:${id}:%`, `wa:col:${id}:%`, `wa:confirmed:${id}`, `em:confirmed:${id}`]
+      await tx.query(`DELETE FROM outbox WHERE status = 'queued' AND claimed_at IS NULL AND attempts = 0 AND dedupe_key LIKE ANY($1)`, [pending])
+      await tx.query('UPDATE orders SET board_col = $2 WHERE id = $1', [id, column.id])
+      if (column.base === 'cancelled') {
+        if (!b.reason || b.reason.trim().length < 3) throw new HttpError(400, 'Indicá el motivo de la cancelación')
+        await cancelOrder(tx, o, userId, b.reason.trim(), column)
+      } else if (column.base === base) {
+        const body = b.undo ? null : await columnText(tx, column, o, { envio: o.carrier ? `Lo lleva ${o.carrier}.` : '' })
+        await logOrder(tx, id, { kind: 'note', title: `Pasa a «${column.name}» en el tablero`, visible: false, userId })
+        if (body && o.phone) await enqueue(tx, { phone: o.phone, dedupeKey: `wa:col:${id}:${column.id}`, body })
+      } else if (BASES.indexOf(column.base) < BASES.indexOf(base)) {
+        if (o.delivery_status === 'delivered') throw new HttpError(409, 'Un pedido entregado no vuelve atrás: el cobro y la factura ya están registrados. Si hace falta, abrilo y registrá una devolución.')
+        if (column.base === 'waiting' && o.payment_status !== 'pending') throw new HttpError(409, 'El pago ya se registró: no vuelve a la espera.')
+        await tx.query(`UPDATE orders SET delivery_status = $2, confirmed_at = CASE WHEN $3 = 'waiting' THEN NULL ELSE confirmed_at END, preparing_at = CASE WHEN $3 = 'processing' THEN preparing_at END, ready_at = NULL, dispatched_at = NULL WHERE id = $1`, [id, column.base === 'processing' ? 'preparing' : 'pending', column.base])
+        await logOrder(tx, id, { kind: 'delivery', from: stageOf(o), to: STAGES[column.base][0], title: `Vuelve a «${column.name}»`, visible: false, userId })
+      } else {
+        const flow = flowFor(o.delivery_method), dest = flow.findIndex((s) => STAGES[column.base].includes(s))
+        for (let n = flow.indexOf(stageOf(o)) + 1; n <= dest; n++) {
+          const last = n === dest, s = flow[n]
+          if (s === 'confirmed') { await confirmStep(tx, id, userId, undefined, !last, last ? column : undefined); continue }
+          const status = s === 'preparing' ? 'preparing' : s === 'ready_to_ship' || s === 'ready_pickup' ? 'ready' : s === 'shipped' ? 'dispatched' : 'delivered'
+          const r = await deliveryStep(tx, id, { status, ...(s === 'shipped' ? { carrier: b.carrier, etaDate: b.etaDate, visibleNote: b.visibleNote } : {}), ...(status === 'delivered' ? { receivedBy: b.receivedBy } : {}) }, userId, !last, last ? column : undefined)
+          invoiceId = r.invoiceId ?? invoiceId
+        }
+      }
+      // Unos segundos de margen para «Deshacer» antes de que el aviso le llegue al cliente.
+      const { rowCount } = await tx.query(`UPDATE outbox SET next_try_at = now() + interval '8 seconds' WHERE status = 'queued' AND channel = 'whatsapp' AND claimed_at IS NULL AND attempts = 0 AND dedupe_key LIKE ANY($1)`, [[...pending, `wa:cancel:${id}`]])
+      return { moved: true, message: !!rowCount }
     })
-    if (out.invoiceId) await submitInvoice(db, out.invoiceId)
+    if (invoiceId) await submitInvoice(db, invoiceId)
     return out
   })
 
   // Cancelación (antes del despacho): libera la reserva. Si ya estaba pagado, el reembolso se registra aparte.
-  async function cancelOrder(tx: Tx, o: any, userId: number | null, reason: string) {
+  async function cancelOrder(tx: Tx, o: any, userId: number | null, reason: string, column?: BoardColumn) {
     if (o.status === 'cancelled') throw new HttpError(409, 'El pedido ya está cancelado')
     if (['dispatched', 'delivered'].includes(o.delivery_status)) throw new HttpError(409, 'El pedido ya salió: gestioná una devolución')
     if (o.reservation_active) await releaseReservation(tx, o.id)
     await tx.query(`UPDATE orders SET status = 'cancelled', reservation_active = false, cancelled_at = now(), cancel_reason = $2, cancel_requested_at = NULL WHERE id = $1`, [o.id, reason])
     await logOrder(tx, o.id, { kind: 'order', from: o.status, to: 'cancelled', title: 'Pedido cancelado', note: reason, userId })
-    await notifyCustomer(tx, o, { type: 'cancel', title: 'Pedido cancelado', body: `${reason}${o.payment_status === 'approved' ? ' Te devolveremos el importe pagado.' : ''}`, dedupeKey: `cancel:${o.id}` })
+    await notifyCustomer(tx, o, { type: 'cancel', title: 'Pedido cancelado', body: `${reason}${o.payment_status === 'approved' ? ' Te devolveremos el importe pagado.' : ''}`, dedupeKey: `cancel:${o.id}`, whatsapp: await columnText(tx, column ?? (await boardColumns(tx)).find((c) => c.base === 'cancelled'), o, { motivo: `${reason}${o.payment_status === 'approved' ? '. Te devolveremos el importe pagado.' : ''}` }) })
   }
   app.post('/orders/:id/cancel', async (req) => {
     perm(req)

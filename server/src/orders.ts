@@ -14,6 +14,7 @@ import { createWorkOrder } from './routes/workorders.js'
 import { voidSale } from './routes/sales.js'
 import { checkReplenishment, createInvoice, enqueue, getSetting, submitInvoice } from './services.js'
 import { notify } from './notifications.js'
+import { boardColumns, columnOf, columnText } from './board.js'
 import { orderWhatsappUrl, ownerOrderText, storePhones } from './ordermessage.js'
 import { insertPayment } from './routes/sales.js'
 import { availability, effectivePrice } from './pricing.js'
@@ -114,7 +115,7 @@ export async function createOrder(db: Db, rawInput: z.input<typeof orderInput>, 
     throw e
   }
   const payment = input.paymentMethod === 'bancard' ? await startPayment(db, created.id) : null
-  await withTx(db, (tx) => notifyCustomer(tx, created, { type: 'order_received', title: 'Recibimos tu pedido', body: 'Está pendiente de revisión.', dedupeKey: `recv:${created.id}` })).catch(() => {})
+  await withTx(db, async (tx) => notifyCustomer(tx, created, { type: 'order_received', title: 'Recibimos tu pedido', body: 'Está pendiente de revisión.', dedupeKey: `recv:${created.id}`, whatsapp: await columnText(tx, columnOf(created, await boardColumns(tx)), created) })).catch(() => {})
   await notify(db, { type: 'order_new', title: `Pedido nuevo ${created.number}`, body: `${created.customer_name} · Gs. ${Number(created.total).toLocaleString('es-PY')} · esperando el pago`, link: '/orders', dedupeKey: `order-new:${created.id}` }).catch(() => {})
   // El dueño recibe el pedido completo en su WhatsApp. Un reintento del mismo pedido no pasa por acá, y la clave evita repetirlo.
   try {

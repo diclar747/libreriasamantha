@@ -11,11 +11,12 @@ import type { Db, Tx } from './db/client.js'
 import { decrypt, encrypt } from './secrets.js'
 import { WinsapError, type WinsapMessage } from './winsap.js'
 
-export type LinkMessage = WinsapMessage & { raw?: string }
+export type LinkMessage = WinsapMessage & { raw?: string; own?: boolean }
 interface Handlers {
   wanted: () => Promise<boolean>                       // ¿se usa esta forma de conexión?
   onMessage: (m: LinkMessage) => Promise<void>
   onStatus: (id: string, status: string, error: string | null) => Promise<void>
+  onRead: (chat: string, phone: string | null) => Promise<void>
   onLinked: (number: string) => Promise<void>
   onUnlinked: (reason: string) => Promise<void>
   bodyOf: (id: string) => Promise<string | null>
@@ -92,12 +93,13 @@ async function convert(m: WAMessage, s: WASocket): Promise<LinkMessage | null> {
   const out = !!m.key.fromMe
   return {
     id: m.key.id, direction: out ? 'outgoing' : 'incoming', type, status: out ? 'sent' : 'received', error: null, reference: null, from: out ? numberOf(s.user?.id) : phone, to: out ? phone : numberOf(s.user?.id),
-    chat_id: jid, name: out ? null : m.pushName ?? null, text: text || null, raw, created_at: new Date(Number(m.messageTimestamp ?? Date.now() / 1000) * 1000).toISOString(),
+    chat_id: jid, name: out ? null : m.pushName ?? null, text: text || null, raw, own: out, created_at: new Date(Number(m.messageTimestamp ?? Date.now() / 1000) * 1000).toISOString(),
     media: file ? [{ ready: true, mime_type: file.mimetype ?? undefined, filename: c.documentMessage?.fileName ?? undefined, size: Number((file as any).fileLength) || undefined }] : [],
   }
 }
 
-export async function linkSend(to: string, text: string, id: string) {
+export interface LinkFile { mime: string; name: string; data: Buffer }
+export async function linkSend(to: string, text: string, id: string, file?: LinkFile) {
   const s = sock
   if (!s || !linkOpen()) throw new WinsapError(0, 'OFFLINE', 'WhatsApp se está reconectando: se reintenta solo.')
   try {
@@ -107,8 +109,28 @@ export async function linkSend(to: string, text: string, id: string) {
       if (!r?.exists) throw new WinsapError(400, 'NOT_ON_WHATSAPP', 'Ese número no tiene WhatsApp')
       jid = r.jid
     }
-    await s.sendMessage(jid, { text, linkPreview: null }, { messageId: id })
+    const caption = text || undefined
+    const content = !file ? { text, linkPreview: null } : /^image\/(jpeg|png|webp)$/.test(file.mime) ? { image: file.data, caption, mimetype: file.mime } : file.mime === 'video/mp4' ? { video: file.data, caption, mimetype: file.mime }
+      : file.mime.startsWith('audio/') ? { audio: file.data, mimetype: file.mime } : { document: file.data, mimetype: file.mime, fileName: file.name, caption }
+    await s.sendMessage(jid, content, { messageId: id })
   } catch (e) { throw e instanceof WinsapError ? e : new WinsapError(0, 'SEND', 'WhatsApp no tomó el mensaje: se reintenta solo.') }
+}
+// Foto de perfil, si la persona la deja ver. undefined: no se pudo consultar ahora; null: no tiene o la oculta.
+export async function linkAvatar(jid: string): Promise<Buffer | null | undefined> {
+  const s = sock
+  if (!s || !linkOpen()) return undefined
+  try {
+    const url = await s.profilePictureUrl(jid, 'preview', 8000)
+    if (!url) return null
+    const r = await fetch(url, { signal: AbortSignal.timeout(8000) })
+    const b = r.ok ? Buffer.from(await r.arrayBuffer()) : null
+    return b && b.length < 400_000 && b[0] === 0xff && b[1] === 0xd8 ? b : null
+  } catch (e: any) { return [401, 403, 404].includes(Number(e?.output?.statusCode ?? e?.data)) ? null : undefined }
+}
+export const linkRead = async (chat: string, ids: string[]) => { if (sock && linkOpen() && ids.length) await sock.readMessages(ids.map((id) => ({ remoteJid: chat, id, fromMe: false }))) }
+export async function linkRevoke(chat: string, id: string) {
+  if (!sock || !linkOpen()) throw new WinsapError(409, 'OFFLINE', 'WhatsApp no está conectado en este momento')
+  await sock.sendMessage(chat, { delete: { remoteJid: chat, id, fromMe: true } })
 }
 export const newMessageId = () => generateMessageIDV2(sock?.user?.id)
 
@@ -127,7 +149,7 @@ export async function linkMedia(raw: string) {
 const STATUS: Record<number, string> = { 0: 'failed', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' }
 function drop() {
   const s = sock; sock = null; link.qr = null; link.state = 'off'
-  if (s) { s.ev.removeAllListeners('connection.update'); s.ev.removeAllListeners('messages.upsert'); s.ev.removeAllListeners('messages.update'); try { void s.end(undefined) } catch { /* ya estaba cerrada */ } }
+  if (s) { s.ev.removeAllListeners('connection.update'); s.ev.removeAllListeners('messages.upsert'); s.ev.removeAllListeners('messages.update'); s.ev.removeAllListeners('chats.update'); try { void s.end(undefined) } catch { /* ya estaba cerrada */ } }
 }
 async function wipe() { await db.query('DELETE FROM wa_auth'); known = null }
 
@@ -147,6 +169,7 @@ async function open() {
   s.ev.on('creds.update', (patch) => { Object.assign(auth.creds, patch); queue(() => sock === s ? save([['creds', auth.creds]]) : Promise.resolve()) })
   s.ev.on('messages.upsert', ({ messages }) => { for (const m of messages) queue(async () => { const x = await convert(m, s); if (x) await h.onMessage(x) }) })
   s.ev.on('messages.update', (list) => { for (const { key, update } of list) if (key.fromMe && key.id && update.status != null && STATUS[update.status]) queue(() => h.onStatus(key.id!, STATUS[update.status!], update.status === 0 ? 'WhatsApp no lo entregó' : null)) })
+  s.ev.on('chats.update', (list) => { for (const c of list) if (c.id && c.unreadCount === 0 && personal(c.id)) queue(() => h.onRead(c.id!, c.id!.endsWith('@lid') ? null : numberOf(c.id))) }) // leído en el teléfono
   s.ev.on('connection.update', (u) => {
     if (sock !== s) return
     if (u.qr) { link.qr = u.qr; link.state = 'qr'; link.error = null; fails = 0 }

@@ -110,7 +110,7 @@ await ctl('status', { id: out.id, status: 'read' }); await ctl('status', { id: o
 ok('el estado avanza a leído y no retrocede', (await msgs()).at(-1).status === 'read')
 ok('cada estado se ve en la conversación con quién contestó', !!(await msgs()).at(-1).user_name)
 ok('mensaje vacío rechazado', (await A('POST', `/whatsapp/conversations/${cid}/messages`, { text: '   ' })).status === 400)
-await A('PUT', `/whatsapp/conversations/${cid}`, { stage: 'done' })
+await A('PUT', `/whatsapp/cards/c${cid}`, { stage: 'done' })
 await ctl('incoming', { from: pq, text: 'Otra cosa' })
 ok('si vuelve a escribir, sale de «Completado» a «En espera»', (await chat(pq)).column === 'waiting')
 await A('PUT', `/whatsapp/conversations/${cid}`, { archived: true })
