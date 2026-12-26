@@ -91,7 +91,7 @@ if (MODE === 'pc' || MODE === 'todo') {
   await p.goto(WEB + '/whatsapp?ver=chats'); await p.locator('.wa-item', { hasText: curioso }).first().click(); await p.locator('.wa-inbox .wa-bubble').first().waitFor()
   ok('bandeja de conversaciones', await wide(p)); await p.waitForTimeout(400); await shot(p, 'bandeja')
   await p.goto(`${WEB}/whatsapp?pedido=${n1.id}`); await panel.locator('.wa-order', { hasText: n1.number }).waitFor(); ok('el enlace del aviso abre el pedido', true)
-  await p.goto(WEB + '/whatsapp?ver=conexion'); await p.getByText('Conectado:').waitFor(); ok('la clave nunca se muestra', !(await p.content()).includes('clave-de-prueba')); await shot(p, 'conexion')
+  await p.goto(WEB + '/whatsapp?ver=conexion'); await p.getByText('Conectado:').waitFor(); ok('avisa si el número conectado no es el de la tienda', await p.getByText(/no aparece en este tablero/).isVisible()); ok('la clave nunca se muestra', !(await p.content()).includes('clave-de-prueba')); await shot(p, 'conexion')
   await p.getByRole('button', { name: 'Enviar prueba' }).click(); await p.getByText('Prueba enviada').waitFor(); ok('mensaje de prueba', true)
   await ctl('state', { connected: false }); await p.getByRole('link', { name: /Abrir Winsap/ }).waitFor({ timeout: 12000 }); ok('sin línea muestra los pasos del QR', true); await shot(p, 'conexion-qr')
   await ctl('state', { connected: true }); await p.getByText('Conectado:').waitFor({ timeout: 12000 }); ok('se entera solo cuando se escanea', true)

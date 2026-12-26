@@ -296,6 +296,8 @@ const TOGGLES: [string, string, string][] = [
   ['notifySuppliers', 'Mandar las órdenes de compra a proveedores', 'Al aprobar una reposición en Automatización.'],
   ['botReply', 'Responder solo con el asistente', 'Contesta automáticamente a todos los que escriban, también a tus contactos personales.'],
 ]
+// Pantalla del panel de Winsap donde se muestra el QR.
+const WINSAP_QR = 'https://winsap.com.py/dashboard/settings?tab=whatsapp'
 function Connection({ st, reload }: { st: any; reload: () => void }) {
   const { toast } = useApp()
   const ask = useAsk()
@@ -307,6 +309,8 @@ function Connection({ st, reload }: { st: any; reload: () => void }) {
   const config = (b: any) => act('config', () => api('/whatsapp/config', { method: 'PUT', body: b }), 'Guardado')
   const saveKey = async () => { if (await act('key', () => api('/whatsapp/key', { method: 'PUT', body: { apiKey: key.trim() } }), 'Clave guardada (cifrada en el servidor)')) setKey('') }
   const ready = st.connected && st.receiving && st.webhook
+  const line = String(st.number ?? '').replace(/\D/g, '')
+  const otherLine = st.connected && !!line && !!st.storePhone && line !== st.storePhone
   return (
     <div className="grid cols-2 wa-conn">
       <div className="card stack">
@@ -318,9 +322,11 @@ function Connection({ st, reload }: { st: any; reload: () => void }) {
             <div className="row"><button className="primary" disabled={key.trim().length < 8 || !!busy} onClick={saveKey}>{busy === 'key' ? 'Conectando…' : 'Guardar y conectar'}</button>
               {st.hasKey && <button className="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: 'Desconectar WhatsApp', message: 'Dejan de salir los avisos y de llegar los mensajes. Los chats guardados se conservan.', confirm: 'Desconectar', danger: true })) act('del', () => api('/whatsapp/key', { method: 'DELETE' }), 'WhatsApp desconectado') }}>Desconectar</button>}</div></li>
           <li className={st.connected ? 'ok' : st.hasKey ? 'now' : ''}><b>Escanear el QR con el teléfono</b>
-            {st.connected ? <p>Conectado: <b>{showPhone(st.number)}</b>{st.via === 'extension' ? ' por la extensión del navegador (la computadora tiene que quedar prendida)' : ''}.</p>
-              : <><p className="muted">El QR lo genera Winsap en su panel. Abrilo, elegí conectar un número y, en el teléfono, entrá a WhatsApp → Dispositivos vinculados → Vincular dispositivo. Esta pantalla se actualiza sola.</p>
-                <a className="btn" href="https://winsap.com.py" target="_blank" rel="noreferrer">Abrir Winsap y escanear el QR</a></>}</li>
+            {st.connected ? <><p>Conectado: <b>{showPhone(st.number)}</b>{st.via === 'extension' ? ' por la extensión del navegador (la computadora tiene que quedar prendida)' : ''}. Desde este número salen los avisos, y sus chats son los que se ven acá.</p>
+                {otherLine && <div className="warnbox">La tienda manda a los clientes al <b>{showPhone(st.storePhone)}</b>, pero está conectado el <b>{showPhone(st.number)}</b>: lo que escriban a la tienda no aparece en este tablero. Para verlo, conectá el {showPhone(st.storePhone)} en Winsap.</div>}
+                <a className="btn" href={WINSAP_QR} target="_blank" rel="noreferrer">Conectar otro número en Winsap</a></>
+              : <><p className="muted">El QR lo genera Winsap en su panel. Está en Configuración → WhatsApp. Abrilo y, en el teléfono, entrá a WhatsApp → Dispositivos vinculados → Vincular dispositivo. Esta pantalla se actualiza sola.</p>
+                <a className="btn" href={WINSAP_QR} target="_blank" rel="noreferrer">Abrir Winsap y escanear el QR</a></>}</li>
           <li className={ready ? 'ok' : st.connected ? 'now' : ''}><b>Recibir los mensajes acá</b>
             <p className={ready ? '' : 'muted'}>{st.receiving && st.webhook ? `Activado${st.lastEventAt ? ` · última novedad: ${fmtDateTime(st.lastEventAt)}` : ''}` : 'Se activa solo al guardar la clave.'}</p>
             {st.hasKey && !(st.receiving && st.webhook) && <>{st.setupError && <p className="err">{st.setupError}</p>}<button disabled={!!busy} onClick={() => act('setup', () => api('/whatsapp/setup', { method: 'POST' }), 'Recepción activada')}>{busy === 'setup' ? 'Activando…' : 'Activar recepción'}</button></>}</li>
